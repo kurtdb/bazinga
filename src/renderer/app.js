@@ -5930,7 +5930,15 @@
   }
   /** A workflow step whose terminal has printed nothing for `ms` (the detector in the main process missed it): treat it as finished. */
   const wfStalled = (entry, now, ms = 90000) => !!entry && !entry.exited && !entry.prompt && !!entry.lastData && now - entry.lastData > ms;
+  // a single follow-up reminder for an approval checkpoint nobody has acted on in a while - not a repeat, so it
+  // never nags; just a second chance to notice the one you missed. See BazingaBoard.dueEscalations.
+  const WF_APPROVAL_ESCALATE_MS = 30 * 60000;
+  const wfEscalated = new Set();
   setInterval(() => {
+    for (const due of BazingaBoard.dueEscalations(wfApprovalsByRun(), Date.now(), WF_APPROVAL_ESCALATE_MS, wfEscalated)) {
+      wfEscalated.add(due.key);
+      api.notify({ kind: 'agent-idle', title: `${due.workflowName}: still waiting on “${due.stepId}”`, body: `It's been waiting for your OK for over ${Math.round(WF_APPROVAL_ESCALATE_MS / 60000)} minutes.` });
+    }
     for (const st of state.workflows.values()) for (const step of st.workflow.steps) {
       if (wfStepStatus(st, step.id) !== 'running') continue;
       const e = wfEntry(st, step.id);

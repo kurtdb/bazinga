@@ -77,6 +77,25 @@ test('board: a workflow step awaiting approval always needs you, even with its t
   assert.deepStrictEqual(Board.build(runs, rows).needs.map((c) => c.run.id), ['r3'], 'with no approvals map at all, behaves exactly as before');
 });
 
+test('board: dueEscalations - a single follow-up reminder once a wait crosses the threshold, never a repeat for the same wait', () => {
+  const now = 1_000_000;
+  const approvals = new Map([
+    ['r1', { since: now - 2000, workflowName: 'release', stepId: 'review' }], // well past threshold
+    ['r2', { since: now - 100, workflowName: 'release', stepId: 'build' }], // not yet
+  ]);
+  const already = new Set();
+  const due = Board.dueEscalations(approvals, now, 1000, already);
+  assert.deepStrictEqual(due.map((d) => d.runId), ['r1']);
+  assert.strictEqual(due[0].workflowName, 'release');
+  assert.strictEqual(due[0].key, 'r1:998000');
+  already.add(due[0].key);
+  assert.deepStrictEqual(Board.dueEscalations(approvals, now, 1000, already), [], 'already escalated for this exact wait - no repeat');
+  // the same run, waiting again later (a new `since`) gets its own, independent reminder
+  const later = new Map([['r1', { since: now, workflowName: 'release', stepId: 'review' }]]);
+  assert.deepStrictEqual(Board.dueEscalations(later, now + 1000, 1000, already).map((d) => d.runId), ['r1']);
+  assert.deepStrictEqual(Board.dueEscalations(new Map(), now, 1000, already), [], 'no approvals at all - nothing due');
+});
+
 test('fleet: a running subagent keeps the parent from being called stale, and the rows carry the run id and the subagents', () => {
   const now = 9_000_000;
   const quiet = { key: 'k', runId: 'r1', startedAt: now - 20 * 60000, lastData: now - 15 * 60000, context: 8192 };
