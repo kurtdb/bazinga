@@ -120,6 +120,9 @@ is done, delete it rather than leaving a struck-through retrospective in its pla
   "Check now" click the way `npm audit`/Dependabot do. OSV.dev's free, keyless batch API was used instead - no
   local database, no API key, fast enough for an on-demand check. Noted so this isn't revisited without reason.
 
+## checkBudget's time-budget warning (`src/main/main.js`) — minor, known limitation
+- The "approaching its time budget" warning fires once per run and doesn't repeat while the run keeps idling past 80% - not a bug, just not re-armed.
+
 ## Playwright — considered, not pursued
 `npm run smoke` already drives the real Electron app end to end, but by calling the renderer's own JS functions
 directly (e.g. `press('Dependency problems')`) rather than dispatching real synthetic clicks/DOM events. That means
