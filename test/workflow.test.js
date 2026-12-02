@@ -11,6 +11,16 @@ test('parse: order follows needs, defaults filled', () => {
   const w = ok('name: n\nsteps:\n  - {id: b, needs: [a], task: t2}\n  - {id: a, task: t1, gate: guard}\n');
   assert.deepEqual(w.steps.map((s) => s.id), ['a', 'b']);
   assert.equal(w.steps[1].gate, 'none'); assert.equal(w.steps[1].retries, 1); assert.equal(w.steps[1].approval, null);
+  assert.equal(w.notifyAfter, undefined, 'unset by default - the board falls back to its own default');
+});
+
+test('parse: notifyAfter - a per-workflow override for the "still waiting on your OK" reminder', () => {
+  const w = ok('name: n\nnotifyAfter: 10\nsteps:\n  - {id: a, task: x}\n');
+  assert.equal(w.notifyAfter, 10);
+  const e = (y) => wf.parse(y).errors.join('|');
+  assert.match(e('name: n\nnotifyAfter: 0\nsteps:\n  - {id: a, task: x}\n'), /notifyAfter must be 1 to 180/);
+  assert.match(e('name: n\nnotifyAfter: 181\nsteps:\n  - {id: a, task: x}\n'), /notifyAfter must be 1 to 180/);
+  assert.match(e('name: n\nnotifyAfter: soon\nsteps:\n  - {id: a, task: x}\n'), /notifyAfter must be 1 to 180/);
 });
 
 test('parse: errors are specific', () => {
@@ -65,11 +75,13 @@ test('renderTask substitutes {input}', () => {
 });
 
 test('serialize: round trip through parse, defaults omitted, validation reports the same errors as a file', () => {
-  const w = ok('name: Round trip\ndescription: d\nsteps:\n  - {id: a, task: "do {input}", gate: tests-added, agent: Claude}\n  - {id: b, needs: [a], task: t, approval: human, retries: 2, allow: "src/**"}\n  - {id: c, needs: [b], task: t3}\n');
+  const w = ok('name: Round trip\ndescription: d\nnotifyAfter: 15\nsteps:\n  - {id: a, task: "do {input}", gate: tests-added, agent: Claude}\n  - {id: b, needs: [a], task: t, approval: human, retries: 2, allow: "src/**"}\n  - {id: c, needs: [b], task: t3}\n');
   const text = wf.serialize(w);
   assert.ok(!/gate: none|retries: 1|approval: null/.test(text), text);
+  assert.match(text, /notifyAfter: 15/);
   assert.deepEqual(ok(text), w);
   assert.deepEqual(wf.validate(w), []);
+  assert.ok(!/notifyAfter/.test(wf.serialize({ name: 'x', steps: [{ id: 'a', task: 't', needs: [], gate: 'none', retries: 1 }] })), 'unset notifyAfter is omitted, not written as 0/undefined');
   assert.match(wf.validate({ name: '', steps: [] }).join(' '), /name is missing/);
   assert.match(wf.validate({ name: 'x', steps: [{ id: 'a', task: '' , needs: [], gate: 'none', retries: 1 }] }).join(' '), /task is missing/);
   assert.match(wf.validate({ name: 'x', steps: [{ id: 'a', task: 't', needs: ['a'], gate: 'none', retries: 1 }] }).join(' '), /circle/);

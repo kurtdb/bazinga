@@ -35,7 +35,7 @@ Full documentation (every feature, configuration, CI integration, known limits..
 - A tool-call repair helper for small models (fixes malformed/misnamed tool calls, can slim Claude Code's own prompt), plus a one-click model test and qwen3 `/no_think` handling
 
 **Integrations**
-- Work items from Jira or Azure Boards, skills (skills.sh-compatible, searchable, shared across agents), Jev task classification (opt-in, off by default)
+- Work items from Jira, Azure Boards or GitHub Issues, skills (skills.sh-compatible, searchable, shared across agents), Jev task classification (opt-in, off by default)
 - Claude Code hooks (done/permission signals), version watch, OpenTelemetry cost tracking, an MCP server, ACP agent support, GitHub Copilot usage link, SonarCloud/dependency/coverage checks, auto-update (checks by default, never downloads or installs without a click)
 
 **Command line (no window needed)**

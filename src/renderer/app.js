@@ -2391,7 +2391,7 @@
       ['Start a workflow (chained agent steps)…', 'workflow', openWorkflows],
       ['Workflow self-check (does chaining work with this agent?)', 'workflow', openWorkflowSelfCheck],
       ['Show the debug log (what the agents and workflows are doing)', 'bug', () => showDebug()],
-      ['Work items (Azure Boards or Jira): start an agent run from one…', 'workflow', () => openWorkItems((text, item) => openRunDialog({ task: text, name: `${item.ref || `AB#${item.id}`} ${item.title}`.slice(0, 60) }), null)],
+      ['Work items (Azure Boards, Jira or GitHub Issues): start an agent run from one…', 'workflow', () => openWorkItems((text, item) => openRunDialog({ task: text, name: `${item.ref} ${item.title}`.slice(0, 60) }), null)],
       ['Agent skills (IDE and project level)…', 'package', openSkills],
       ['Agent configuration (MCP servers, skills, agents, hooks)…', 'link', openAgentConfig],
       ['Agent memory: view or clear what agents have learned about this project…', 'bookmark', openAgentMemory],
@@ -4877,6 +4877,8 @@
 
   // ---------------------------------------------------------------- board: backlog -> running -> needs you -> ready to review
   const boardUi = { open: false, items: [], provider: 'azure', scope: 'mine', loading: false, error: '', providers: null, loaded: false };
+  /** The ref an agent's PR links back with: AB#id (Azure Boards), the item's own key (Jira, already set on item.ref), or GitHub's own #id. */
+  const refFor = (provider, id) => (provider === 'github' ? `#${id}` : `AB#${id}`);
   async function openBoard() {
     boardUi.open = true;
     $('#board').classList.remove('hidden');
@@ -4884,8 +4886,8 @@
     renderFleet();
     if (!boardUi.providers) {
       const prov = await api.workitems.providers();
-      boardUi.providers = prov && !prov.error ? prov : { azure: true, jira: false };
-      boardUi.provider = boardUi.providers.azure || !boardUi.providers.jira ? 'azure' : 'jira';
+      boardUi.providers = prov && !prov.error ? prov : { azure: true, jira: false, github: false };
+      boardUi.provider = boardUi.providers.azure ? 'azure' : boardUi.providers.jira ? 'jira' : boardUi.providers.github ? 'github' : 'azure';
       renderBoard();
     }
   }
@@ -4901,7 +4903,7 @@
     const r = await api.workitems.show(w.id, boardUi.provider);
     if (r.error) { boardUi.error = r.error; renderBoard(); return; }
     const item = r.item || w;
-    openRunDialog({ task: r.text, name: `${item.ref || `AB#${item.id}`} ${item.title}`.slice(0, 60) });
+    openRunDialog({ task: r.text, name: `${item.ref || refFor(boardUi.provider, item.id)} ${item.title}`.slice(0, 60) });
   }
   function renderBoard() {
     const host = $('#board');
@@ -4929,7 +4931,8 @@
       ondrop: key === 'running' ? (e) => { e.preventDefault(); const id = e.dataTransfer.getData('text/plain'); const w = boardUi.items.find((x) => String(x.id) === id); if (w) startFromItem(w); } : null },
       el('div', { class: 'bd-head' }, el('b', { text: BazingaBoard.TITLES[key] }), el('span', { class: 'badge', text: String(children.length) }), extra || null),
       el('div', { class: 'bd-body' }, ...(children.length ? children : [el('div', { class: 'muted small', text: key === 'backlog' ? (boardUi.loaded ? 'Nothing open that has no run yet.' : 'Load your work items to start runs from them.') : key === 'running' ? 'Drop a backlog item here to start a run.' : 'Empty' })])));
-    const provSel = el('select', { id: 'bd-provider', 'aria-label': 'Work item source', onchange: (e) => { boardUi.provider = e.target.value; boardUi.loaded = false; boardUi.items = []; loadBacklog(); } }, el('option', { value: 'azure', text: 'Azure Boards' }), el('option', { value: 'jira', text: 'Jira' }));
+    const provSel = el('select', { id: 'bd-provider', 'aria-label': 'Work item source', onchange: (e) => { boardUi.provider = e.target.value; boardUi.loaded = false; boardUi.items = []; loadBacklog(); } },
+      el('option', { value: 'azure', text: 'Azure Boards' }), el('option', { value: 'jira', text: 'Jira' }), el('option', { value: 'github', text: 'GitHub Issues' }));
     provSel.value = boardUi.provider;
     const backCards = backlog.map((w) => el('div', { class: 'bd-card bd-item', draggable: 'true', title: 'Drag to Running to start a run',
       ondragstart: (e) => { e.dataTransfer.setData('text/plain', String(w.id)); e.dataTransfer.effectAllowed = 'copy'; } },
@@ -5288,7 +5291,7 @@
     $('#dialog').replaceChildren(
       el('h3', { text: 'New agent run' }),
       templates.length ? el('div', { class: 'field' }, el('label', { text: 'Template' }), tplSel) : '',
-      el('div', { class: 'field' }, el('label', { text: 'Task' }), task, el('div', { class: 'line' }, el('button', { id: 'run-pull', title: 'Azure Boards or Jira: fill the task from a story or bug', onclick: () => openWorkItems((text, item) => openRunDialog({ task: text, name: `${item.ref || `AB#${item.id}`} ${item.title}`.slice(0, 60) }), () => openRunDialog({ task: task.value }))  }, ic('external-link'), 'Pull in a work item…'))),
+      el('div', { class: 'field' }, el('label', { text: 'Task' }), task, el('div', { class: 'line' }, el('button', { id: 'run-pull', title: 'Azure Boards, Jira or GitHub Issues: fill the task from a story, bug or issue', onclick: () => openWorkItems((text, item) => openRunDialog({ task: text, name: `${item.ref} ${item.title}`.slice(0, 60) }), () => openRunDialog({ task: task.value }))  }, ic('external-link'), 'Pull in a work item…'))),
       el('div', { class: 'field' }, el('label', { text: 'Agent' }), agentSel, advice),
       el('div', { class: 'field' }, el('label', null, 'Second agent, same task (to compare)', helpQ('Starts a second run with the same task for another agent, each in its own copy. Afterwards “Compare…” shows both results side by side so you keep the better one.')), second, localVsFrontier ? el('div', { class: 'line' }, localVsFrontier) : '', el('div', { class: 'line' }, el('button', { id: 'run-bestof', title: 'The same task for up to six agents, each in its own worktree, then a ranking of the results', onclick: () => openBestOf({ task: task.value, name: name.value }) }, ic('list-ordered'), 'Best of several agents…'))),
       el('div', { class: 'field' }, el('label', { text: 'Name' }), name),
@@ -5300,13 +5303,13 @@
     task.focus();
   }
 
-  /** Azure Boards: pick a work item, and its text (title, description, acceptance criteria) goes to `onPick`. `back` returns to where it came from. */
+  /** Azure Boards, Jira or GitHub Issues: pick a work item, and its text goes to `onPick`. `back` returns to where it came from. */
   async function openWorkItems(onPick, back) {
     const close = () => $('#modal').classList.add('hidden');
     let prov = await api.workitems.providers();
-    if (!prov || prov.error) prov = { azure: true, jira: false, jiraSettings: {}, secure: true };
-    let provider = prov.azure || !prov.jira ? 'azure' : 'jira';
-    const providerSel = el('select', { id: 'wi-provider', title: 'Where the work items come from' }, el('option', { value: 'azure', text: 'Azure Boards' }), el('option', { value: 'jira', text: 'Jira' }));
+    if (!prov || prov.error) prov = { azure: true, jira: false, github: false, jiraSettings: {}, secure: true };
+    let provider = prov.azure ? 'azure' : prov.jira ? 'jira' : prov.github ? 'github' : 'azure';
+    const providerSel = el('select', { id: 'wi-provider', title: 'Where the work items come from' }, el('option', { value: 'azure', text: 'Azure Boards' }), el('option', { value: 'jira', text: 'Jira' }), el('option', { value: 'github', text: 'GitHub Issues' }));
     providerSel.value = provider;
     const scope = el('select', null, el('option', { value: 'mine', text: 'Assigned to me' }), el('option', { value: 'sprint', text: 'Current sprint (everybody)' }));
     const filter = el('input', { type: 'text', placeholder: 'Filter by number, title or tag', spellcheck: 'false' });
@@ -5322,17 +5325,19 @@
     };
     const load = async () => {
       provider = providerSel.value;
-      note.textContent = provider === 'jira' ? 'Read-only: Jira REST with your saved API token. The summary and description become the task text; the issue key (PROJ-12) links the pull request back.' : 'Read-only: uses the Azure CLI (az boards) and your az login. The title, description and acceptance criteria become the task text; the pull request is linked back through AB#number.';
-      status.textContent = provider === 'jira' ? 'Asking Jira…' : 'Asking Azure Boards…'; status.classList.remove('danger'); listHost.replaceChildren();
+      note.textContent = provider === 'jira' ? 'Read-only: Jira REST with your saved API token. The summary and description become the task text; the issue key (PROJ-12) links the pull request back.'
+        : provider === 'github' ? 'Read-only: uses the GitHub CLI (gh issue) and your gh auth login. The title and body become the task text; the pull request is linked back through #number.'
+        : 'Read-only: uses the Azure CLI (az boards) and your az login. The title, description and acceptance criteria become the task text; the pull request is linked back through AB#number.';
+      status.textContent = provider === 'jira' ? 'Asking Jira…' : provider === 'github' ? 'Asking GitHub…' : 'Asking Azure Boards…'; status.classList.remove('danger'); listHost.replaceChildren();
       const r = await api.workitems.list({ scope: scope.value, provider });
       if (r.error) { status.textContent = r.error; status.classList.add('danger'); items = []; draw(); return; }
-      status.textContent = `${r.items.length} open work item${r.items.length === 1 ? '' : 's'} in ${r.project}`; items = r.items; draw();
+      status.textContent = `${r.items.length} open work item${r.items.length === 1 ? '' : 's'} in ${r.project || r.repo}`; items = r.items; draw();
     };
     const pick = async (w) => {
       status.textContent = `Reading ${provider === 'jira' ? w.id : `#${w.id}`}…`;
       const r = await api.workitems.show(w.id, provider);
       if (r.error) { status.textContent = r.error; status.classList.add('danger'); return; }
-      onPick(r.text, { ...r.item, provider, ref: r.item.ref || `AB#${r.item.id}` });
+      onPick(r.text, { ...r.item, provider, ref: r.item.ref || refFor(provider, r.item.id) });
     };
     scope.addEventListener('change', load); filter.addEventListener('input', draw); providerSel.addEventListener('change', load);
     $('#dialog').replaceChildren(el('h3', { text: 'Pull in a work item' }),
@@ -5756,7 +5761,8 @@
         if (!info.runId) continue;
         const since = info.quietAt || Date.now();
         const prev = map.get(info.runId);
-        if (!prev || since < prev.since) map.set(info.runId, { since, workflowName: st.name, stepId: step.id });
+        const notifyAfterMs = st.workflow.notifyAfter ? st.workflow.notifyAfter * 60000 : undefined;
+        if (!prev || since < prev.since) map.set(info.runId, { since, workflowName: st.name, stepId: step.id, notifyAfterMs });
       }
     }
     return map;
@@ -5931,13 +5937,15 @@
   /** A workflow step whose terminal has printed nothing for `ms` (the detector in the main process missed it): treat it as finished. */
   const wfStalled = (entry, now, ms = 90000) => !!entry && !entry.exited && !entry.prompt && !!entry.lastData && now - entry.lastData > ms;
   // a single follow-up reminder for an approval checkpoint nobody has acted on in a while - not a repeat, so it
-  // never nags; just a second chance to notice the one you missed. See BazingaBoard.dueEscalations.
+  // never nags; just a second chance to notice the one you missed. See BazingaBoard.dueEscalations. A workflow's
+  // own `notifyAfter:` (minutes) overrides this default when set.
   const WF_APPROVAL_ESCALATE_MS = 30 * 60000;
   const wfEscalated = new Set();
   setInterval(() => {
     for (const due of BazingaBoard.dueEscalations(wfApprovalsByRun(), Date.now(), WF_APPROVAL_ESCALATE_MS, wfEscalated)) {
       wfEscalated.add(due.key);
-      api.notify({ kind: 'agent-idle', title: `${due.workflowName}: still waiting on “${due.stepId}”`, body: `It's been waiting for your OK for over ${Math.round(WF_APPROVAL_ESCALATE_MS / 60000)} minutes.` });
+      const afterMin = Math.round((due.notifyAfterMs ?? WF_APPROVAL_ESCALATE_MS) / 60000);
+      api.notify({ kind: 'agent-idle', title: `${due.workflowName}: still waiting on “${due.stepId}”`, body: `It's been waiting for your OK for over ${afterMin} minutes.` });
     }
     for (const st of state.workflows.values()) for (const step of st.workflow.steps) {
       if (wfStepStatus(st, step.id) !== 'running') continue;
@@ -6000,12 +6008,13 @@
     modeSel.value = wf.mode === 'unattended' ? 'unattended' : 'interactive';
     const finishSel = el('select', { id: 'wfe-finish' }, el('option', { value: 'none', text: 'Leave the runs for me to review and merge' }), el('option', { value: 'merge', text: 'Merge the runs when all steps passed and the merge guard is clean' }));
     finishSel.value = wf.finish === 'merge' ? 'merge' : 'none';
-    const collect = () => ({ name: name.value, description: description.value, mode: modeSel.value, finish: finishSel.value, steps: wf.steps });
+    const notifyAfter = el('input', { type: 'number', id: 'wfe-notify', min: '1', max: '180', value: wf.notifyAfter ? String(wf.notifyAfter) : '', placeholder: '30', style: 'width:64px', title: 'Minutes to wait before a second reminder for an approval checkpoint nobody has acted on yet. Blank = the default (30).' });
+    const collect = () => ({ name: name.value, description: description.value, mode: modeSel.value, finish: finishSel.value, ...(notifyAfter.value.trim() ? { notifyAfter: Number(notifyAfter.value) } : {}), steps: wf.steps });
     const validate = () => {
       clearTimeout(timer);
       timer = setTimeout(async () => { const r = await api.workflow.validate(collect()); errBox.textContent = (r.errors || []).join(' ') || ''; drawWorkflowGraph(editorGraph, wf.steps); }, 250);
     };
-    name.addEventListener('input', validate); description.addEventListener('input', validate);
+    name.addEventListener('input', validate); description.addEventListener('input', validate); notifyAfter.addEventListener('input', validate);
     const nextId = () => { let i = wf.steps.length + 1; while (wf.steps.some((s) => s.id === `step${i}`)) i++; return `step${i}`; };
     const move = (i, d) => { const j = i + d; if (j < 0 || j >= wf.steps.length) return; [wf.steps[i], wf.steps[j]] = [wf.steps[j], wf.steps[i]]; draw(); };
     const draw = () => {
@@ -6042,6 +6051,7 @@
       el('div', { class: 'field' }, el('label', { text: 'Name' }), name),
       el('div', { class: 'field' }, el('label', { text: 'Description' }), description),
       el('div', { class: 'field' }, el('label', { text: 'How the steps run' }), modeSel, el('label', { text: 'When all steps passed' }), finishSel),
+      el('div', { class: 'field' }, el('label', { text: 'Notify me again after (minutes)' }), notifyAfter, el('span', { class: 'muted small', text: 'default 30' })),
       stepsHost,
       editorGraph,
       el('div', { class: 'line' }, el('button', { onclick: () => { wf.steps.push({ id: nextId(), task: '', agent: '', gate: 'none', needs: wf.steps.length ? [wf.steps[wf.steps.length - 1].id] : [], approval: null, retries: 1, allow: '' }); draw(); validate(); } }, ic('plus'), 'Add step')),
@@ -6187,7 +6197,7 @@
         preset.workItem ? el('label', { class: 'check', title: 'When the workflow has finished, a comment with the result is added to the work item. Nothing else on the item is changed.' }, postBack, ` Post the result as a comment on ${preset.workItem.ref || preset.workItem.id}`) : null,
         el('label', { class: 'check', title: 'After the last step passed, every run of the workflow is merged into your branch, but only while the merge guard has no blockers and no warnings. Otherwise nothing is merged and you are told why.' }, finishMerge, ' Merge the result when all steps passed and the merge guard is clean')) : null,
       el('div', { class: 'field' }, el('label', { text: 'Input' }), input, needHint,
-        el('div', { class: 'line' }, el('button', { id: 'wf-pull', title: 'Azure Boards or Jira: fill the input from a story or bug', onclick: () => { const w = valid[Number(sel.value)]; openWorkItems((text, item) => openWorkflows({ input: text, workItem: { provider: item.provider, id: item.id, ref: item.ref }, workflow: w ? `${w.source}:${w.name}` : '' }), () => openWorkflows({ input: input.value, workItem: preset.workItem, workflow: w ? `${w.source}:${w.name}` : '' })); } }, ic('external-link'), 'Pull in a work item…'))),
+        el('div', { class: 'line' }, el('button', { id: 'wf-pull', title: 'Azure Boards, Jira or GitHub Issues: fill the input from a story, bug or issue', onclick: () => { const w = valid[Number(sel.value)]; openWorkItems((text, item) => openWorkflows({ input: text, workItem: { provider: item.provider, id: item.id, ref: item.ref }, workflow: w ? `${w.source}:${w.name}` : '' }), () => openWorkflows({ input: input.value, workItem: preset.workItem, workflow: w ? `${w.source}:${w.name}` : '' })); } }, ic('external-link'), 'Pull in a work item…'))),
       ...bad.map((w) => el('div', { class: 'hint danger', text: w.errors.join(' ') })),
       el('div', { class: 'hint', text: 'Each step is an agent run in its own worktree; a step that depends on exactly one other continues in that worktree. A step starts when the steps it needs have passed their gates (and your approval, if asked). Use “New workflow…” to build your own with a form.' }),
       el('div', { class: 'line wrap' },

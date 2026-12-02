@@ -94,6 +94,12 @@ test('board: dueEscalations - a single follow-up reminder once a wait crosses th
   const later = new Map([['r1', { since: now, workflowName: 'release', stepId: 'review' }]]);
   assert.deepStrictEqual(Board.dueEscalations(later, now + 1000, 1000, already).map((d) => d.runId), ['r1']);
   assert.deepStrictEqual(Board.dueEscalations(new Map(), now, 1000, already), [], 'no approvals at all - nothing due');
+  // a workflow's own notifyAfterMs overrides the caller's default threshold, per entry
+  const custom = new Map([
+    ['r3', { since: now - 500, workflowName: 'fast-wf', stepId: 'review', notifyAfterMs: 400 }], // past its own 400ms, well under the 1000ms default
+    ['r4', { since: now - 500, workflowName: 'slow-wf', stepId: 'review', notifyAfterMs: 2000 }], // under its own 2000ms, even though past the 1000ms default
+  ]);
+  assert.deepStrictEqual(Board.dueEscalations(custom, now, 1000, new Set()).map((d) => d.runId), ['r3']);
 });
 
 test('fleet: a running subagent keeps the parent from being called stale, and the rows carry the run id and the subagents', () => {

@@ -28,6 +28,7 @@ const FINISHES = ['none', 'merge'];
 const MAX_STEPS = 12;
 const MAX_RETRIES = 3;
 const MAX_TIMEOUT = 240; // minutes
+const MAX_NOTIFY_AFTER = 180; // minutes
 const ID_RE = /^[A-Za-z][A-Za-z0-9_-]{0,30}$/;
 
 /** @returns {{ workflow?: object, errors: string[] }} */
@@ -42,6 +43,8 @@ function parse(text, source = 'workflow') {
   if (!MODES.includes(mode)) errors.push(`${source}: mode must be ${MODES.join(' or ')}`);
   const finish = doc.finish === undefined ? 'none' : String(doc.finish);
   if (!FINISHES.includes(finish)) errors.push(`${source}: finish must be ${FINISHES.join(' or ')}`);
+  const notifyAfter = doc.notifyAfter === undefined ? undefined : Number(doc.notifyAfter);
+  if (notifyAfter !== undefined && (!Number.isInteger(notifyAfter) || notifyAfter < 1 || notifyAfter > MAX_NOTIFY_AFTER)) errors.push(`${source}: notifyAfter must be 1 to ${MAX_NOTIFY_AFTER} minutes`);
   const raw = Array.isArray(doc.steps) ? doc.steps : [];
   if (!raw.length) errors.push(`${source}: no steps`);
   if (raw.length > MAX_STEPS) errors.push(`${source}: at most ${MAX_STEPS} steps`);
@@ -71,7 +74,7 @@ function parse(text, source = 'workflow') {
   const order = errors.length ? null : topoOrder(steps);
   if (!errors.length && !order) errors.push(`${source}: the steps depend on each other in a circle`);
   if (errors.length) return { errors };
-  return { workflow: { name, description: String(doc.description || '').slice(0, 300), mode, finish, steps: order }, errors: [] };
+  return { workflow: { name, description: String(doc.description || '').slice(0, 300), mode, finish, ...(notifyAfter !== undefined ? { notifyAfter } : {}), steps: order }, errors: [] };
 }
 
 /** Steps in a valid execution order, or null when there is a cycle. */
@@ -142,6 +145,7 @@ function serialize(wf) {
   if (wf.description && String(wf.description).trim()) doc.description = String(wf.description).trim();
   if (wf.mode && wf.mode !== 'interactive') doc.mode = wf.mode;
   if (wf.finish && wf.finish !== 'none') doc.finish = wf.finish;
+  if (wf.notifyAfter) doc.notifyAfter = wf.notifyAfter;
   doc.steps = (wf.steps || []).map((s) => {
     const o = { id: s.id };
     if (s.agent) o.agent = s.agent;

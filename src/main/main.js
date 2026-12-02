@@ -28,6 +28,7 @@ const compare = require('../core/compare');
 const prstatus = require('../core/prstatus');
 const workitems = require('../core/workitems');
 const jira = require('../core/jira');
+const githubissues = require('../core/githubissues');
 const { SecretStore } = require('../core/keystore');
 const { DebugLog } = require('../core/debuglog');
 const debug = new DebugLog();
@@ -1394,32 +1395,36 @@ function registerIpc() {
     try { const c = loadConfig(base, readSettings()); jiraBaseUrl = (c.workItems || {}).jiraBaseUrl || (c.jira || {}).baseUrl; } catch { /* defaults */ }
     return { status: await prstatus.fetchStatus(base, id, { jiraBaseUrl }) };
   }));
-  // work items from Azure Boards (az boards) or Jira (REST), to hand to an agent as its task; read-only
+  // work items from Azure Boards (az boards), Jira (REST) or GitHub Issues (gh issue), to hand to an agent as its task; read-only
   const jiraCfg = (base) => loadConfig(base || root || app.getPath('userData'), readSettings());
   ipcMain.handle('workitems:providers', () => safe(async () => {
     const base = requireRoot();
     const cfg = jiraCfg(base);
-    let azure = false;
-    try { azure = !!workitems.target(await require('../core/pr').remoteInfo(base), cfg); } catch { /* no remote */ }
+    let azure = false; let github = false;
+    try { const remote = await require('../core/pr').remoteInfo(base); azure = !!workitems.target(remote, cfg); github = !!githubissues.target(remote); } catch { /* no remote */ }
     const conn = jira.connection(cfg);
-    return { azure, jira: !!(conn && secrets().has('jira')), jiraSettings: { baseUrl: (conn && conn.baseUrl) || '', email: (conn && conn.email) || '', project: (conn && conn.project) || '', flavor: (conn && conn.flavor) || 'cloud', hasToken: secrets().has('jira') }, secure: secrets().available() };
+    return { azure, github, jira: !!(conn && secrets().has('jira')), jiraSettings: { baseUrl: (conn && conn.baseUrl) || '', email: (conn && conn.email) || '', project: (conn && conn.project) || '', flavor: (conn && conn.flavor) || 'cloud', hasToken: secrets().has('jira') }, secure: secrets().available() };
   }));
   ipcMain.handle('workitems:list', (_e, o = {}) => safe(async () => {
     const base = requireRoot();
     const cfg = loadConfig(base, readSettings());
     if (o.provider === 'jira') return jira.list({ cfg, token: secrets().get('jira'), scope: o.scope === 'sprint' ? 'sprint' : 'mine' });
+    if (o.provider === 'github') return githubissues.list(base, { scope: o.scope === 'sprint' ? 'sprint' : 'mine' });
     return workitems.list(base, { scope: o.scope === 'sprint' ? 'sprint' : 'mine', cfg });
   }));
   ipcMain.handle('workitems:show', (_e, id, provider) => safe(async () => {
     const base = requireRoot();
     const cfg = loadConfig(base, readSettings());
     if (provider === 'jira') return jira.show({ cfg, token: secrets().get('jira'), key: id });
+    if (provider === 'github') return githubissues.show(base, id);
     return workitems.show(base, id, { cfg });
   }));
   ipcMain.handle('workitems:comment', (_e, o = {}) => safe(async () => {
     const base = requireRoot();
     const cfg = loadConfig(base, readSettings());
-    const r = o.provider === 'jira' ? await jira.comment({ cfg, token: secrets().get('jira'), key: o.id, text: o.text }) : await workitems.comment(base, o.id, o.text, { cfg });
+    const r = o.provider === 'jira' ? await jira.comment({ cfg, token: secrets().get('jira'), key: o.id, text: o.text })
+      : o.provider === 'github' ? await githubissues.comment(base, o.id, o.text)
+      : await workitems.comment(base, o.id, o.text, { cfg });
     dbg('workflow', `comment on ${o.provider} ${o.id}: ${r.error ? `failed (${r.error})` : 'posted'}`);
     return r;
   }));

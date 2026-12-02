@@ -52,16 +52,17 @@
   }
 
   /**
-   * Approvals that just crossed `thresholdMs` of waiting and haven't been escalated yet - a single follow-up
+   * Approvals that just crossed their threshold of waiting and haven't been escalated yet - a single follow-up
    * reminder, not a recurring one, for the case where the first "needs you" notification was missed. `already`
    * is a Set of `${runId}:${since}` keys the caller has already notified for; the caller adds the returned
    * `key` to it once it sends the notification, so the same wait is never escalated twice, but a step that
-   * goes back to waiting later (a new `since`) gets its own, independent reminder.
+   * goes back to waiting later (a new `since`) gets its own, independent reminder. `thresholdMs` is the
+   * fallback used when an approval's own `notifyAfterMs` (a workflow's `notifyAfter:` minutes) is not set.
    */
   function dueEscalations(approvals, now, thresholdMs, already) {
     const out = [];
     for (const [runId, info] of (approvals && approvals.entries ? approvals.entries() : [])) {
-      if (!info || now - info.since < thresholdMs) continue;
+      if (!info || now - info.since < (info.notifyAfterMs ?? thresholdMs)) continue;
       const key = `${runId}:${info.since}`;
       if ((already && already.has(key))) continue;
       out.push({ runId, ...info, key });
