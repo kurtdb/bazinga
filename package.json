@@ -4,7 +4,7 @@
   "description": "A lightweight agent-first IDE: Claude Code / Copilot CLI terminals, diff review, script runner and a quality-gate panel.",
   "main": "src/main/main.js",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "MIT",
   "scripts": {
     "start": "electron .",
     "test": "node scripts/test.js",
