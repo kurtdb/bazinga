@@ -59,4 +59,4 @@ function headline(s) {
   return parts.join(', ') + '.';
 }
 
-module.exports = { summarize, headline, stateOf };
+module.exports = { summarize, headline, stateOf, failing };

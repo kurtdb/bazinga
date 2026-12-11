@@ -74,6 +74,29 @@ test('renderTask substitutes {input}', () => {
   assert.equal(wf.renderTask({ task: 'Fix: {input} now' }, { input: ' NPE ' }), 'Fix: NPE now');
 });
 
+test('renderTask substitutes {previous} with a huddle step\'s merged brief', () => {
+  assert.equal(wf.renderTask({ task: '{previous}\n\nBuild it.' }, { previous: ' Focus on X. ' }), 'Focus on X.\n\nBuild it.');
+  assert.equal(wf.renderTask({ task: 'no placeholder here' }, { previous: 'ignored' }), 'no placeholder here');
+});
+
+test('parse: huddle steps - kind, roles, and their validation', () => {
+  const w = ok('name: n\nsteps:\n  - {id: a, kind: huddle, task: t, roles: [{name: infra, prompt: "cares about cost"}, {name: ux, prompt: "cares about users"}]}\n');
+  assert.equal(w.steps[0].kind, 'huddle');
+  assert.deepEqual(w.steps[0].roles, [{ name: 'infra', prompt: 'cares about cost' }, { name: 'ux', prompt: 'cares about users' }]);
+  const w2 = ok('name: n\nsteps:\n  - {id: a, task: t}\n');
+  assert.equal(w2.steps[0].kind, 'build');
+  assert.equal(w2.steps[0].roles, undefined, 'a build step carries no roles field at all');
+
+  const e = (y) => wf.parse(y).errors.join('|');
+  assert.match(e('name: n\nsteps:\n  - {id: a, kind: discuss, task: t}'), /kind must be/);
+  assert.match(e('name: n\nsteps:\n  - {id: a, kind: huddle, task: t}'), /at least one role/);
+  assert.match(e('name: n\nsteps:\n  - {id: a, kind: huddle, task: t, gate: guard, roles: [{name: x, prompt: p}]}'), /no files to gate on/);
+  assert.match(e('name: n\nsteps:\n  - {id: a, kind: huddle, task: t, roles: [{name: "bad name", prompt: p}]}'), /role name must be/);
+  assert.match(e('name: n\nsteps:\n  - {id: a, kind: huddle, task: t, roles: [{name: x, prompt: ""}]}'), /no prompt/);
+  const many = `name: n\nsteps:\n  - {id: a, kind: huddle, task: t, roles: [${Array.from({ length: 6 }, (_, i) => `{name: r${i}, prompt: p}`).join(', ')}]}`;
+  assert.match(e(many), /at most 5 roles/);
+});
+
 test('serialize: round trip through parse, defaults omitted, validation reports the same errors as a file', () => {
   const w = ok('name: Round trip\ndescription: d\nnotifyAfter: 15\nsteps:\n  - {id: a, task: "do {input}", gate: tests-added, agent: Claude}\n  - {id: b, needs: [a], task: t, approval: human, retries: 2, allow: "src/**"}\n  - {id: c, needs: [b], task: t3}\n');
   const text = wf.serialize(w);
@@ -85,6 +108,14 @@ test('serialize: round trip through parse, defaults omitted, validation reports 
   assert.match(wf.validate({ name: '', steps: [] }).join(' '), /name is missing/);
   assert.match(wf.validate({ name: 'x', steps: [{ id: 'a', task: '' , needs: [], gate: 'none', retries: 1 }] }).join(' '), /task is missing/);
   assert.match(wf.validate({ name: 'x', steps: [{ id: 'a', task: 't', needs: ['a'], gate: 'none', retries: 1 }] }).join(' '), /circle/);
+});
+
+test('serialize: huddle steps round trip, a build step never gains a kind/roles line', () => {
+  const w = ok('name: n\nsteps:\n  - {id: a, kind: huddle, task: t, roles: [{name: infra, prompt: p}]}\n  - {id: b, needs: [a], task: "{previous}"}\n');
+  const text = wf.serialize(w);
+  assert.match(text, /kind: huddle/);
+  assert.ok(!/kind: build/.test(text), 'build is the default, left out to keep the file short');
+  assert.deepEqual(ok(text), w);
 });
 
 test('serialize: task text with quotes, colons and line breaks survives', () => {

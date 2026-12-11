@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const { summarizeRun, compareSummaries } = require('../src/core/compare');
+const { summarizeRun, compareSummaries, findOverlaps } = require('../src/core/compare');
 const runs = require('../src/core/runs');
 const { repo, write, sh } = require('./helpers');
 
@@ -34,4 +34,18 @@ test('identical results are reported as identical; empty runs compare fine', () 
   assert.strictEqual(compareSummaries({ id: 'x', files: f }, { id: 'y', files: { ...f } }).identical, true);
   const e = compareSummaries({ id: 'x', files: {} }, { id: 'y', files: {} });
   assert.strictEqual(e.identical, true); assert.strictEqual(e.a.files, 0);
+});
+
+test('findOverlaps: flags every pair of runs that share a file, ignores pairs that do not', () => {
+  const a = { id: 'a', files: { 'x.js': {}, 'shared.js': {} } };
+  const b = { id: 'b', files: { 'y.js': {}, 'shared.js': {} } };
+  const c = { id: 'c', files: { 'z.js': {} } };
+  const overlaps = findOverlaps([a, b, c]);
+  assert.deepStrictEqual(overlaps, [{ a: 'a', b: 'b', files: ['shared.js'] }]);
+});
+
+test('findOverlaps: no runs, one run, or no shared files all return empty', () => {
+  assert.deepStrictEqual(findOverlaps([]), []);
+  assert.deepStrictEqual(findOverlaps([{ id: 'a', files: { 'x.js': {} } }]), []);
+  assert.deepStrictEqual(findOverlaps([{ id: 'a', files: { 'x.js': {} } }, { id: 'b', files: { 'y.js': {} } }]), []);
 });

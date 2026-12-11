@@ -65,7 +65,7 @@ fs.writeFileSync(path.join(fixture, 'a.py'), 'print("v2")\n');
 fs.writeFileSync(path.join(fixture, 'b.py'), 'one\nTWO\nthree\n');
 fs.mkdirSync(path.join(fixture, '.ide'));
 fs.writeFileSync(path.join(fixture, '.ide', 'config.json'), JSON.stringify({
-  agents: [{ name: 'Echo', command: 'echo started', resumeCommand: 'echo RESUMED_OK' }, { name: 'NoResume', command: 'echo plain' }, { name: 'Smoke ACP', command: `node "${path.join(__dirname, '..', 'node_modules', '@agentclientprotocol', 'sdk', 'dist', 'examples', 'agent.js')}"`, protocol: 'acp', policy: 'ask' }],
+  agents: [{ name: 'Echo', command: 'echo started', resumeCommand: 'echo RESUMED_OK' }, { name: 'NoResume', command: 'echo plain' }, { name: 'Smoke ACP', command: `node "${path.join(__dirname, '..', 'node_modules', '@agentclientprotocol', 'sdk', 'dist', 'examples', 'agent.js')}"`, protocol: 'acp', policy: 'ask' }, { name: 'ExitsOnItsOwn', command: 'echo done; exit 0' }],
   reviewCommand: 'node -e "process.stdin.pipe(process.stdout)"',
   // a fake language server for .py files: exercises hover / definition / references / completion / diagnostics end to end
   lsp: { enabled: true, servers: { python: { command: process.execPath, args: [path.join(appDir, 'test', 'fixtures', 'fake-lsp.js')], extensions: ['py'] } } },

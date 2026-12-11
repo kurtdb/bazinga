@@ -136,6 +136,16 @@ async function journalEvent(cwd, event) {
 async function readJournal(root, id) {
   try { return journal.read(await journalDir(root), id); } catch { return []; }
 }
+/** The run whose worktree contains `cwd`, with its own meta and current journal - for a quick per-run recap
+ * without the caller having to separately resolve a run id first (mirrors journalEvent's own resolution). */
+async function readJournalForCwd(cwd) {
+  try {
+    const top = path.resolve(trim(await git(cwd, ['rev-parse', '--show-toplevel'])));
+    const meta = await readMeta(top);
+    if (!meta || !meta.id) return { meta: null, events: [] };
+    return { meta, events: journal.read(await journalDir(cwd), meta.id) };
+  } catch { return { meta: null, events: [] }; }
+}
 
 /** All agent runs of the repository containing `root`, with a little status each. */
 async function listRuns(root) {
@@ -291,5 +301,5 @@ async function removeRun(root, id) {
   return { removed: run.branch };
 }
 
-module.exports = { commonGitDir, journalEvent, readJournal, journalDir,
+module.exports = { commonGitDir, journalEvent, readJournal, readJournalForCwd, journalDir,
   recordStats, recordMeta, slugify, createRun, listRuns, findRun, prepareReview, mergeRun, removeRun, listMerged, undoMerged, allJournals, runCommits, BRANCH_PREFIX };

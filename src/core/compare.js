@@ -47,4 +47,19 @@ function compareSummaries(a, b) {
   return { a: side(a), b: side(b), onlyA, onlyB, both, identical, differing: both.filter((f) => !f.same).map((f) => f.path) };
 }
 
-module.exports = { summarizeRun, compareSummaries };
+/**
+ * Which pairs of runs (from several `summarizeRun` results) touched at least one of the same files - a heads-up
+ * for two still-active runs, before either merges and the second one risks a real git conflict.
+ */
+function findOverlaps(sums) {
+  const out = [];
+  for (let i = 0; i < sums.length; i++) {
+    for (let j = i + 1; j < sums.length; j++) {
+      const files = Object.keys(sums[i].files).filter((p) => p in sums[j].files).sort();
+      if (files.length) out.push({ a: sums[i].id, b: sums[j].id, files });
+    }
+  }
+  return out;
+}
+
+module.exports = { summarizeRun, compareSummaries, findOverlaps };

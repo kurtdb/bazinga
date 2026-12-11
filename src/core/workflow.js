@@ -17,6 +17,17 @@
  *     - id: fix
  *       needs: [reproduce]
  *       task: "Make the failing test pass."
+ *     - id: scope
+ *       kind: huddle                   # discuss, don't build: each role gives a short opinion, then one call merges them
+ *       task: "{input}"
+ *       roles:
+ *         - name: infra
+ *           prompt: "You care about operational cost, infra, and rollout risk."
+ *         - name: ux
+ *           prompt: "You care about what a user will actually see and feel."
+ *     - id: build
+ *       needs: [scope]
+ *       task: "{previous}\n\nImplement it."   # {previous}: the merged brief from the huddle step it needs
  */
 const YAML = require('yaml');
 
@@ -25,10 +36,13 @@ const STATUS = ['waiting', 'ready', 'running', 'awaiting-gate', 'awaiting-approv
 const DONE = new Set(['passed', 'skipped']);
 const MODES = ['interactive', 'unattended'];
 const FINISHES = ['none', 'merge'];
+const KINDS = ['build', 'huddle'];
 const MAX_STEPS = 12;
 const MAX_RETRIES = 3;
 const MAX_TIMEOUT = 240; // minutes
 const MAX_NOTIFY_AFTER = 180; // minutes
+const MAX_ROLES = 5;
+const MAX_ROLE_PROMPT = 500;
 const ID_RE = /^[A-Za-z][A-Za-z0-9_-]{0,30}$/;
 
 /** @returns {{ workflow?: object, errors: string[] }} */
@@ -59,8 +73,11 @@ function parse(text, source = 'workflow') {
     ids.add(id);
     const task = String(s.task || '').trim();
     if (!task) errors.push(`${where}: task is missing`);
+    const kind = s.kind === undefined ? 'build' : String(s.kind);
+    if (!KINDS.includes(kind)) errors.push(`${where}: kind must be ${KINDS.join(' or ')}`);
     const gate = s.gate === undefined ? 'none' : String(s.gate);
     if (!GATES.includes(gate)) errors.push(`${where}: gate must be one of ${GATES.join(', ')}`);
+    if (kind === 'huddle' && gate !== 'none') errors.push(`${where}: a huddle step has no files to gate on, so gate must be none`);
     const needs = s.needs === undefined ? [] : Array.isArray(s.needs) ? s.needs.map(String) : [String(s.needs)];
     const approval = s.approval === undefined ? null : String(s.approval);
     if (approval !== null && !['human', 'none'].includes(approval)) errors.push(`${where}: approval must be human or none`);
@@ -68,7 +85,17 @@ function parse(text, source = 'workflow') {
     if (!Number.isInteger(retries) || retries < 0 || retries > MAX_RETRIES) errors.push(`${where}: retries must be 0 to ${MAX_RETRIES}`);
     const timeout = s.timeout === undefined ? 0 : Number(s.timeout);
     if (!Number.isInteger(timeout) || timeout < 0 || timeout > MAX_TIMEOUT) errors.push(`${where}: timeout must be 0 (none) to ${MAX_TIMEOUT} minutes`);
-    steps.push({ id, task: task.slice(0, 8000), agent: s.agent ? String(s.agent) : '', gate, needs, approval, retries, timeout, allow: s.allow ? String(s.allow) : '' });
+    const rolesRaw = Array.isArray(s.roles) ? s.roles : [];
+    const roles = rolesRaw.slice(0, MAX_ROLES).map((r) => ({ name: String((r && r.name) || ''), prompt: String((r && r.prompt) || '').trim().slice(0, MAX_ROLE_PROMPT) }));
+    if (kind === 'huddle') {
+      if (rolesRaw.length > MAX_ROLES) errors.push(`${where}: at most ${MAX_ROLES} roles`);
+      if (!roles.length) errors.push(`${where}: a huddle step needs at least one role`);
+      for (const r of roles) {
+        if (!ID_RE.test(r.name)) errors.push(`${where}: role name must be letters, digits, - or _ (got "${r.name}")`);
+        if (!r.prompt) errors.push(`${where}: role "${r.name}" has no prompt`);
+      }
+    }
+    steps.push({ id, task: task.slice(0, 8000), kind, agent: s.agent ? String(s.agent) : '', gate, needs, approval, retries, timeout, allow: s.allow ? String(s.allow) : '', ...(kind === 'huddle' ? { roles } : {}) });
   }
   for (const s of steps) for (const n of s.needs) if (!ids.has(n)) errors.push(`${source}: step ${s.id} needs unknown step ${n}`);
   const order = errors.length ? null : topoOrder(steps);
@@ -93,9 +120,9 @@ function topoOrder(steps) {
   return out;
 }
 
-/** {input} in a step's task: the text you typed when starting the workflow; {previous}: the ids' branches are mentioned for context. */
-function renderTask(step, { input = '' } = {}) {
-  return step.task.split('{input}').join(String(input || '').trim());
+/** {input} in a step's task: the text you typed when starting the workflow; {previous}: the merged brief from a huddle step it needs, if any. */
+function renderTask(step, { input = '', previous = '' } = {}) {
+  return step.task.split('{input}').join(String(input || '').trim()).split('{previous}').join(String(previous || '').trim());
 }
 
 /**
@@ -148,6 +175,7 @@ function serialize(wf) {
   if (wf.notifyAfter) doc.notifyAfter = wf.notifyAfter;
   doc.steps = (wf.steps || []).map((s) => {
     const o = { id: s.id };
+    if (s.kind && s.kind !== 'build') o.kind = s.kind;
     if (s.agent) o.agent = s.agent;
     if (s.needs && s.needs.length) o.needs = s.needs;
     o.task = s.task;
@@ -156,6 +184,7 @@ function serialize(wf) {
     if (s.retries !== undefined && s.retries !== 1) o.retries = s.retries;
     if (s.timeout) o.timeout = s.timeout;
     if (s.allow) o.allow = s.allow;
+    if (s.kind === 'huddle' && s.roles && s.roles.length) o.roles = s.roles.map((r) => ({ name: r.name, prompt: r.prompt }));
     return o;
   });
   return YAML.stringify(doc, { lineWidth: 0 });
@@ -225,4 +254,4 @@ steps:
 `,
 ];
 
-module.exports = { MAX_TIMEOUT, MODES, FINISHES, layout, serialize, validate, fileName, GATES, STATUS, MAX_STEPS, parse, topoOrder, renderTask, nextSteps, afterGate, checkGate, BUILTIN };
+module.exports = { MAX_TIMEOUT, MODES, FINISHES, KINDS, MAX_ROLES, layout, serialize, validate, fileName, GATES, STATUS, MAX_STEPS, parse, topoOrder, renderTask, nextSteps, afterGate, checkGate, BUILTIN };

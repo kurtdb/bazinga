@@ -2842,7 +2842,31 @@
     bar.replaceChildren(...tabs);
   }
 
+  // "where was I": a short recap (task, last status, recent events) for a run's terminal, shown only when
+  // switching back to it after being away from *that tab* for a while - not on every switch, which would just
+  // become noise, and not tied to the whole app losing focus, which runs:away already covers separately.
+  const RESUME_IDLE_MS = 5 * 60000;
+  async function showResumeSummary(entry) {
+    if (entry.resumeBanner) { entry.resumeBanner.remove(); entry.resumeBanner = null; }
+    let res;
+    try { res = await api.fixloop.resumeSummary(entry.id); } catch { return; }
+    if (!res || res.empty || !res.status || state.bottom !== entry.key) return; // the user may have moved on again while this was loading
+    const close = () => { if (entry.resumeBanner) { entry.resumeBanner.remove(); entry.resumeBanner = null; } };
+    const recent = (res.recent || []).map((r) => r.text).filter(Boolean).join(' · ');
+    const banner = el('div', { class: `resume-banner${res.waiting ? ' waiting' : ''}` },
+      el('div', { class: 'rb-body' },
+        res.task ? el('div', { class: 'rb-task', text: res.task }) : null,
+        el('div', { text: res.status }),
+        recent ? el('div', { class: 'rb-recent', text: recent }) : null),
+      el('button', { class: 'rb-close', title: 'Dismiss', onclick: close }, ic('x')));
+    entry.resumeBanner = banner;
+    entry.container.prepend(banner);
+  }
+
   function showBottom(key) {
+    const now = Date.now();
+    const prev = state.terms.get(state.bottom);
+    if (prev && prev.key !== key) prev.lastUnfocusedAt = now;
     state.bottom = key;
     hideTermFindUnless(key);
     $('#problems').style.display = key === 'problems' ? 'block' : 'none';
@@ -2861,7 +2885,11 @@
     for (const t of state.terms.values()) t.container.classList.toggle('active', t.key === key);
     renderBottomTabs();
     const t = state.terms.get(key);
-    if (t) { state.focusedTerm = key; requestAnimationFrame(() => { try { t.fit.fit(); } catch { /* hidden */ } t.term.focus(); }); }
+    if (t) {
+      state.focusedTerm = key;
+      if (t.runId && t.id != null && !t.exited && t.lastUnfocusedAt && now - t.lastUnfocusedAt >= RESUME_IDLE_MS) showResumeSummary(t);
+      requestAnimationFrame(() => { try { t.fit.fit(); } catch { /* hidden */ } t.term.focus(); });
+    }
   }
 
   function fitActive() {
@@ -3083,6 +3111,7 @@
       if (t.printMode && t.wf) { dbg('workflow', `step ${t.wf.stepId}: the unattended agent ended with exit code ${code}`); setTimeout(() => wfOnIdle(t, { force: true, exitCode: code }).catch((e) => setStatus(`Workflow: ${e.message}`)), 0); }
       t.term.write(`\r\n\x1b[90m[process exited with code ${code}]\x1b[0m\r\n`);
     }
+    resolveHuddleWaiter(id, { exitCode: code });
     renderBottomTabs();
     if (typeof renderAgentsPane === 'function') renderAgentsPane();
   });
@@ -3787,6 +3816,8 @@
       next.runBudgetMinutes = Math.min(1440, Math.max(0, Math.round(Number(budgetIn.value)) || 0));
       next.agentHooks = hooksOn.checked;
       next.memory = { enabled: memOn.checked };
+      next.mcp = { server: mcpOn.checked };
+      next.fleet = { staleMinutes: Math.min(120, Math.max(1, Number(flStale.value) || 5)), prices: Object.fromEntries(flPrices.value.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => l.split(/\s+/)).filter((p) => p.length === 3 && Number(p[1]) >= 0 && Number(p[2]) >= 0).map(([k, pin, pout]) => [k.toLowerCase(), [Number(pin), Number(pout)]])) };
       next.ollama = { baseUrl: serverUrl(), keepWarm: warmOn.checked, unloadOthers: unloadOn.checked, noThink: noThinkOn.checked, repair: repairOn.checked, lean: leanOn.checked, restrictTools: restrictOn.checked, testMinutes: Math.min(120, Math.max(2, parseInt(testMin.value, 10) || 15)), maxOutputTokens: Math.min(32000, Math.max(1024, parseInt(maxOut.value, 10) || 8192)), keepAlive: /^\d+[smh]$/.test(warmFor.value.trim()) ? warmFor.value.trim() : '15m' };
       next.agentEnv = { scrub: scrubOn.checked, allow: scrubAllow.value.split(/[\s,]+/).filter(Boolean) };
       next.notifications = notif.checked;
@@ -3985,6 +4016,11 @@
     const restrictOn = el('input', { type: 'checkbox' }); restrictOn.checked = ol.restrictTools !== false;
     const hooksOn = el('input', { type: 'checkbox' }); hooksOn.checked = settings.agentHooks !== false;
     const memOn = el('input', { type: 'checkbox' }); memOn.checked = !!(settings.memory && settings.memory.enabled === true);
+    const mcpOn = el('input', { type: 'checkbox' }); mcpOn.checked = !!(settings.mcp && settings.mcp.server === true);
+    const fleetCur = { ...defaults.fleet, ...(settings.fleet || {}) };
+    const flStale = num(fleetCur.staleMinutes, 5, 1, 120);
+    const flPrices = el('textarea', { rows: '3', spellcheck: 'false', placeholder: 'sonnet 3 15\nopus 15 75\nhaiku 0.8 4' });
+    flPrices.value = Object.entries(fleetCur.prices || {}).map(([k, v]) => `${k} ${v[0]} ${v[1]}`).join('\n');
     const testMin = el('input', { type: 'text', value: String(ol.testMinutes || 15), title: 'How long the model test waits for each step before giving up' }); testMin.style.maxWidth = '40px';
     const maxOut = el('input', { type: 'text', value: String(ol.maxOutputTokens || 8192), title: 'The most Claude Code lets a local model write in one reply. It is taken out of the context window, so a smaller number leaves more room for the conversation.' }); maxOut.style.maxWidth = '60px';
     const warmFor = el('input', { type: 'text', value: ol.keepAlive || '15m', title: 'How long Ollama keeps the model after each ping, e.g. 15m or 2h' }); warmFor.style.maxWidth = '60px';
@@ -4015,6 +4051,7 @@
         el('label', { class: 'check', title: 'Claude Code sends tens of thousands of characters of instructions with every request. A local model has to read them again each time. This sends it a short version instead, with your standing instructions.' }, leanOn, ' Send local models a slimmer prompt (much faster, fewer tools explained)'),
         el('label', { class: 'check', title: 'Claude Code tells Bazinga itself when it has finished (Stop hook) or needs permission (Notification hook), through a settings file added with --settings and a server on 127.0.0.1. Workflows no longer depend on guessing from a quiet terminal. The guess stays as a fallback.' }, hooksOn, ' Claude Code reports when it is done (hooks)'),
         el('label', { class: 'check', title: 'A small per-project memory: every run gets a short, capped summary of facts earlier agents asked to remember, and can look up more or save a new one with the recall/remember MCP tools. This also turns on Bazinga’s MCP connection for the run, so the agent can also see other runs and ask to start new ones (same as "Expose Bazinga as an MCP server") - they share one connection. Cloud Claude Code agents only; off by default.' }, memOn, ' Agent memory for this project (recall/remember)'),
+        el('label', { class: 'check', title: 'Lets a cloud Claude Code run see Bazinga\'s own list_runs/run_status/start_run tools, without the per-project memory above (recall/remember). Turned on automatically whenever agent memory is on, since both share one MCP connection - this is for wanting the run-control tools alone. Cloud Claude Code agents only; off by default.' }, mcpOn, ' Expose Bazinga as an MCP server (list_runs, run_status, start_run)'),
         el('label', { class: 'check', title: 'Adds --tools Read,Write,Edit,Bash,Glob,Grep, --disable-slash-commands and --strict-mcp-config to Claude Code on a local model, whatever an older saved button says. Without it a small model can load skills and start subagents of its own, which takes hours.' }, restrictOn, ' Local models get only file and shell tools: no skills, subagents or MCP servers'),
         el('label', { class: 'check', title: 'How long the Test button waits for each step' }, ' Model test waits up to ', testMin, ' minutes per step'),
         el('label', { class: 'check', title: 'Claude Code reserves this much of the context window for the model\'s reply (it assumes 32000 for models it does not know, which leaves a 32k window almost empty). At most a quarter of the window is used.' }, ' Longest reply of a local model: ', maxOut, ' tokens (a smaller number leaves more room for files)'),
@@ -4096,13 +4133,17 @@
       fontSize: el('div', { class: 'field' }, el('label', { text: 'Font' }), el('div', { class: 'line' }, fontFam), el('label', { text: 'Font size (px): editor / terminal' }), el('div', { class: 'line' }, edFont, termFont)),
       scrollback: el('div', { class: 'field' }, el('label', { text: 'Terminal scrollback (lines kept per terminal; each one costs memory)' }), scrollback),
       checkpoint: el('div', { class: 'field' }, el('label', { class: 'check' }, cp, ' Save a checkpoint before an agent terminal starts')),
+      fleetSettings: el('div', { class: 'field' }, el('div', { class: 'agent-head', text: 'Fleet panel' }),
+        el('label', { class: 'check' }, 'An agent with no output and no model request for ', flStale, ' minutes counts as stale'),
+        el('label', { text: 'Estimated cost: $ per million tokens, one model per line (input then output)' }), flPrices,
+        el('div', { class: 'hint', text: 'The key matches anywhere in the model name (e.g. "sonnet" matches claude-sonnet-4-5). A local model always costs nothing, whether or not it is listed here.' })),
       footnote: el('div', { class: 'hint', text: 'These are your personal defaults. A project’s .ide/config.json overrides them.' }),
       actions: el('div', { class: 'actions' }, el('button', { onclick: close }, ic('x'), 'Cancel'), el('button', { class: 'primary', onclick: save }, ic('check'), 'Save')),
     };
     // ---- tabs: related settings together; every control stays in the DOM, so Save reads all of them whichever tab is open
     const TABS = [
       ['general', 'General', ['theme', 'fontSize', 'scrollback', 'notifications', 'shell', 'shellArgs', 'devSource'], 'settings'],
-      ['agents', 'Agents', ['agentButtons', 'taskTemplates', 'checkpoint'], 'bot'],
+      ['agents', 'Agents', ['agentButtons', 'taskTemplates', 'checkpoint', 'fleetSettings'], 'bot'],
       ['review', 'Review & checks', ['reviewCommand', 'autoCheck'], 'shield-check'],
       ['oversight', 'Oversight', ['humanInLoop', 'fixLoop', 'mergeGuard', 'autoMerge'], 'eye'],
       ['safety', 'Safety', ['agentSafety'], 'lock'],
@@ -4738,6 +4779,8 @@
         open && r.cloud ? el('div', { class: 'fl-sub muted', title: 'What the session total above is made of: tokens read fresh from your messages and files, tokens served from the prompt cache, tokens written to the cache, and what the model produced' }, `${fmtK(r.cloud.input)} new in · ${fmtK(r.cloud.cacheRead)} cache read · ${fmtK(r.cloud.cacheCreate)} cache write · ${fmtK(r.cloud.output)} out`) : null,
         r.blowout && r.state !== 'exited' ? el('div', { class: 'fl-warn', text: 'The conversation has outgrown the model’s context. The agent starts forgetting earlier instructions. Start a fresh run, or raise the context window (Agent settings).' }) : null,
         r.state === 'stale' ? el('div', { class: 'fl-warn', text: `No output and no model request for ${r.quietText}. The agent may be stuck.` }) : null,
+        r.state !== 'exited' && r.runId && state.runOverlaps.has(r.runId) ? el('div', { class: 'fl-warn', title: 'Checked every 20s against the other active runs’ changed files; not a live lock, just a heads-up before either one merges.' },
+          `Also touches ${[...new Set(state.runOverlaps.get(r.runId).map((o) => o.withName))].join(', ')}: ${[...new Set(state.runOverlaps.get(r.runId).flatMap((o) => o.files))].slice(0, 4).join(', ')}${state.runOverlaps.get(r.runId).flatMap((o) => o.files).length > 4 ? ', …' : ''}. Consider rebasing before merging.`) : null,
         open && r.subagents.length ? el('div', { class: 'fl-subs' }, ...r.subagents.slice().reverse().map((a) => el('div', { class: 'fl-sub-row' }, el('span', { class: `fl-dot ${a.endedAt ? 'st-exited' : 'st-running'}` }), el('b', { text: ` ${a.type}` }), el('span', { class: 'muted', text: ` ${a.endedAt ? `done in ${fmtMs(a.endedAt - a.startedAt)}` : 'working'}${a.text ? `: ${a.text.slice(0, 160)}` : ''}` })))) : null,
         open ? el('div', { class: 'fl-events' }, ...(r.events.length ? r.events.slice().reverse().map((e) => el('div', { class: `fl-ev k-${e.kind}` }, el('span', { class: 'muted', text: new Date(e.at).toLocaleTimeString() }), ` ${e.text}`)) : [el('div', { class: 'muted', text: 'Nothing recorded yet.' })])) : null);
     });
@@ -4747,6 +4790,35 @@
   const fmtMs = (ms) => { const s = Math.round(ms / 1000); return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`; };
   const fmtK = (n) => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
   setInterval(() => { if (!document.hidden) renderFleet(); }, 5000);
+
+  // Heads-up only: which active runs already touch the same file(s) as another active run, so you notice before
+  // either merges (the second merge would otherwise be the first place a real conflict shows up). Git diffs cost
+  // more than fleet.js's pure math, so this polls on its own, slower cadence rather than riding the 5s fleet tick.
+  state.runOverlaps = new Map(); // runId -> [{ withId, withName, files }]
+  // The card warning above is easy to miss if you're not looking at Fleet, so also raise a desktop notification -
+  // but only once per pair while it lasts (a repeat every 20s would be worse than the thing it's warning about).
+  // Forgetting a key once its pair stops overlapping (rather than keeping it forever) means a later, unrelated
+  // recurrence of the same two runs touching a shared file again still gets its own notification.
+  let notifiedOverlaps = new Set();
+  async function refreshRunOverlaps() {
+    if (!state.project || !state.project.isRepo) { state.runOverlaps = new Map(); notifiedOverlaps = new Set(); return; }
+    const res = await api.runs.overlaps().catch(() => null);
+    const next = new Map();
+    const add = (id, entry) => { if (!next.has(id)) next.set(id, []); next.get(id).push(entry); };
+    const seenNow = new Set();
+    for (const o of (res && res.overlaps) || []) {
+      add(o.a, { withId: o.b, withName: o.bName, files: o.files });
+      add(o.b, { withId: o.a, withName: o.aName, files: o.files });
+      const key = [o.a, o.b].sort().join(':');
+      seenNow.add(key);
+      if (!notifiedOverlaps.has(key)) api.notify({ kind: 'agent-idle', title: `${o.aName} and ${o.bName} touch the same file`, body: `Both active runs have changed ${o.files[0]}${o.files.length > 1 ? ` (and ${o.files.length - 1} more)` : ''}. Worth rebasing one before either merges.` });
+    }
+    notifiedOverlaps = seenNow;
+    state.runOverlaps = next;
+    renderFleet();
+  }
+  setInterval(() => { if (!document.hidden) refreshRunOverlaps(); }, 20000);
+  refreshRunOverlaps();
 
   // ---------------------------------------------------------------- best of N: one task, several agents, a ranking
   const bestOf = { groups: [] };
@@ -5249,6 +5321,15 @@
       task.focus();
       const m = /<[^<>\n]+>/.exec(t.text); if (m) task.setSelectionRange(m.index, m.index + m[0].length);
     });
+    // a heads-up only: another still-active run whose task text looks like the same work, so you notice before two
+    // agents end up editing the same files - not a block, since the words alone can't tell you that for certain.
+    const simWarn = el('div', { class: 'hint bad', id: 'run-simwarn' });
+    const showSimilar = () => {
+      const others = ((state.runs && state.runs.runs) || []).filter((r) => r.task);
+      const hits = BazingaTaskSim.similarTasks(task.value.trim(), others);
+      simWarn.replaceChildren(hits.length ? `This looks like the same work as the active run “${hits[0].name}”. Worth checking you won’t both touch the same files.` : '');
+    };
+    showSimilar();
     // what your own history says about this kind of task (only when there is enough of it to say anything)
     const advice = el('div', { class: 'hint', id: 'run-advice' });
     const boxCur = (state.project.config && state.project.config.agentContainer) || {};
@@ -5270,7 +5351,7 @@
       const idx = agents.findIndex((a) => a.name === best);
       advice.replaceChildren(`This looks like a ${scData.labels[kind].toLowerCase()} task. Your history: ${rec}. `, idx >= 0 && String(idx) !== agentSel.value ? el('button', { class: 'link', text: `Use ${best}`, onclick: () => { agentSel.value = String(idx); showAdvice(); } }) : '');
     };
-    task.addEventListener('input', () => { clearTimeout(adviceTimer); adviceTimer = setTimeout(showAdvice, 400); });
+    task.addEventListener('input', () => { clearTimeout(adviceTimer); adviceTimer = setTimeout(() => { showAdvice(); showSimilar(); }, 400); });
     const close = () => $('#modal').classList.add('hidden');
     const start = async () => {
       const text = task.value.trim();
@@ -5291,7 +5372,7 @@
     $('#dialog').replaceChildren(
       el('h3', { text: 'New agent run' }),
       templates.length ? el('div', { class: 'field' }, el('label', { text: 'Template' }), tplSel) : '',
-      el('div', { class: 'field' }, el('label', { text: 'Task' }), task, el('div', { class: 'line' }, el('button', { id: 'run-pull', title: 'Azure Boards, Jira or GitHub Issues: fill the task from a story, bug or issue', onclick: () => openWorkItems((text, item) => openRunDialog({ task: text, name: `${item.ref} ${item.title}`.slice(0, 60) }), () => openRunDialog({ task: task.value }))  }, ic('external-link'), 'Pull in a work item…'))),
+      el('div', { class: 'field' }, el('label', { text: 'Task' }), task, el('div', { class: 'line' }, el('button', { id: 'run-pull', title: 'Azure Boards, Jira or GitHub Issues: fill the task from a story, bug or issue', onclick: () => openWorkItems((text, item) => openRunDialog({ task: text, name: `${item.ref} ${item.title}`.slice(0, 60) }), () => openRunDialog({ task: task.value }))  }, ic('external-link'), 'Pull in a work item…')), simWarn),
       el('div', { class: 'field' }, el('label', { text: 'Agent' }), agentSel, advice),
       el('div', { class: 'field' }, el('label', null, 'Second agent, same task (to compare)', helpQ('Starts a second run with the same task for another agent, each in its own copy. Afterwards “Compare…” shows both results side by side so you keep the better one.')), second, localVsFrontier ? el('div', { class: 'line' }, localVsFrontier) : '', el('div', { class: 'line' }, el('button', { id: 'run-bestof', title: 'The same task for up to six agents, each in its own worktree, then a ranking of the results', onclick: () => openBestOf({ task: task.value, name: name.value }) }, ic('list-ordered'), 'Best of several agents…'))),
       el('div', { class: 'field' }, el('label', { text: 'Name' }), name),
@@ -5779,12 +5860,60 @@
   const lastAgentName = () => { try { return localStorage.getItem('bazinga.lastAgent') || ''; } catch { return ''; } };
   const rememberAgent = (name) => { try { if (name) localStorage.setItem('bazinga.lastAgent', String(name)); } catch { /* no storage */ } };
   /** Which agent runs a workflow step: chosen for the step when starting > set in the workflow file > the default chosen when starting > the one used last > the first. */
+  // A huddle step's role/merge sub-calls always run unattended (claude -p): the process ending is their
+  // done signal, same convention workflow.js documents for unattended workflow steps. Resolved from
+  // whichever completion signal actually arrives for that terminal - a bare exit, or the generic
+  // "this terminal went quiet" guess - since container/unattended edge cases can affect which one fires.
+  const huddleWaiters = new Map(); // terminal id -> resolve({exitCode})
+  function awaitAgentIdle(entry) {
+    return new Promise((resolve) => { huddleWaiters.set(entry.id, resolve); });
+  }
+  function resolveHuddleWaiter(id, info) {
+    const resolve = huddleWaiters.get(id);
+    if (!resolve) return;
+    huddleWaiters.delete(id);
+    resolve(info || {});
+  }
   function pickWorkflowAgent(step, st, agents) {
     const by = (n) => agents.find((a) => a.name === n);
     const chosen = (st && st.agents) || {};
     const tries = [[chosen.steps && chosen.steps[step.id], 'chosen for this step'], [step.agent, 'set in the workflow'], [chosen.default, 'your default for this workflow'], [lastAgentName(), 'the one you used last']];
     for (const [n, why] of tries) if (n && by(n)) return { agent: by(n), why, missing: step.agent && !by(step.agent) ? step.agent : '' };
     return { agent: agents[0] || null, why: 'the first agent', missing: step.agent && !by(step.agent) ? step.agent : '' };
+  }
+  function termBufferText(entry) {
+    const buf = entry && entry.term && entry.term.buffer && entry.term.buffer.active;
+    if (!buf) return '';
+    return Array.from({ length: buf.length }, (_, n) => (buf.getLine(n) ? buf.getLine(n).translateToString(true) : '')).join('\n');
+  }
+  /** One sub-call of a huddle step (a role's opinion, or the final merge): a real, cheap, worktree-backed
+   * run like any other agent call, launched unattended and discarded the moment its output is captured -
+   * there's nothing in it to review, so it never appears in the run list or counts toward the scorecard. */
+  async function wfRunHuddleCall(name, task, agent, cc) {
+    const res = await api.runs.create({ name: name.slice(0, 60), task, agent: agent.name });
+    if (res.error) { dbg('workflow', `huddle: ${name}: could not start - ${res.error}`); return ''; }
+    const entry = await launchAgent(res.run, agent, task, cc, { unattended: true, workflow: true });
+    let text = '';
+    if (entry) { await awaitAgentIdle(entry); text = termBufferText(entry); }
+    await api.runs.discard(res.run.id, 'skip', `huddle: ${name}`).catch(() => {});
+    return text;
+  }
+  async function wfRunHuddle(st, step, agent, cc) {
+    dbg('workflow', `step ${step.id}: huddle - ${(step.roles || []).length} role(s), then a merge`);
+    const opinions = await Promise.all((step.roles || []).map(async (role) => {
+      const { task } = await api.workflow.huddleRoleTask({ role, task: step.rendered });
+      const text = await wfRunHuddleCall(`huddle: ${step.id}/${role.name}`, task, agent, cc);
+      return { name: role.name, text }; // capping/trimming happens in mergeTask itself (main process)
+    }));
+    const { task: mergeTask } = await api.workflow.huddleMergeTask({ task: step.rendered, opinions });
+    const brief = (await wfRunHuddleCall(`huddle: ${step.id}/merge`, mergeTask, agent, cc)).trim();
+    const needsHuman = step.approval === 'human';
+    st.steps[step.id] = { status: needsHuman ? 'awaiting-approval' : 'passed', output: brief || step.rendered };
+    await wfPersist(st);
+    dbg('workflow', `step ${step.id}: huddle done, brief is ${brief ? `${brief.length} chars` : 'empty - falling back to the step\'s own task text'}`);
+    // deferred, not awaited here: wfAdvance's own for-loop (the caller of this function) is still mid-iteration
+    // over the rest of this batch's plan.start, and re-entering it now would risk double-starting a step
+    if (!needsHuman) setTimeout(() => wfAdvance(st).catch((e) => setStatus(`Workflow: ${e.message}`)), 0);
   }
   async function wfRunFor(id) {
     if (!state.runs || !state.runs.runs.some((r) => r.id === id)) await refreshRuns();
@@ -5810,6 +5939,7 @@
       dbg('workflow', `step ${step.id}: agent ${agent ? agent.name : 'none'} (${picked.why})${picked.missing ? `, “${picked.missing}” is not configured` : ''}; task: ${String(step.rendered || '').slice(0, 160)}`);
       if (!agent) { setStatus('No agent is configured.'); return; }
       if (picked.missing) setStatus(`Step ${step.id}: the agent “${picked.missing}” is not configured any more, so ${agentLabel(agent)} (${picked.why}) is used.`);
+      if (step.kind === 'huddle') { await wfRunHuddle(st, step, agent, cc); continue; }
       let run = null;
       const prior = st.steps[step.id];
       if (prior && prior.runId) run = await wfRunFor(prior.runId); // a retry continues in its own worktree
@@ -5902,7 +6032,7 @@
     await wfPersist(st);
     if (next.status === 'passed') { dbg('workflow', `step ${step.id}: passed, starting what comes next`); await wfAdvance(st); }
   }
-  api.onAgentIdle((id, info) => { for (const t of state.terms.values()) if (t.id === id) t.signal = info && info.hook ? 'hook' : 'quiet'; for (const t of state.terms.values()) if (t.id === id && info && info.hook) t.prompt = null; for (const t of state.terms.values()) if (t.id === id) dbg('idle', `window heard: terminal ${id} (${t.title}) is idle${info && info.hook ? ' (Claude Code said it finished)' : ' (guessed from a quiet terminal)'}${t.wf ? `, linked to workflow step ${t.wf.stepId}` : ', not part of a workflow'}`); for (const t of state.terms.values()) if (t.id === id && t.wf) wfOnIdle(t).catch((e) => setStatus(`Workflow: ${e.message}`)); });
+  api.onAgentIdle((id, info) => { for (const t of state.terms.values()) if (t.id === id) t.signal = info && info.hook ? 'hook' : 'quiet'; for (const t of state.terms.values()) if (t.id === id && info && info.hook) t.prompt = null; for (const t of state.terms.values()) if (t.id === id) dbg('idle', `window heard: terminal ${id} (${t.title}) is idle${info && info.hook ? ' (Claude Code said it finished)' : ' (guessed from a quiet terminal)'}${t.wf ? `, linked to workflow step ${t.wf.stepId}` : ', not part of a workflow'}`); for (const t of state.terms.values()) if (t.id === id && t.wf) wfOnIdle(t).catch((e) => setStatus(`Workflow: ${e.message}`)); resolveHuddleWaiter(id, {}); });
 
   async function wfAction(st, stepId, action) {
     const cur = st.steps[stepId] || {};
@@ -5995,7 +6125,9 @@
   async function openWorkflowEditor(initial, { file = null, source = null } = {}) {
     const agentList = (state.project.config && state.project.config.agents) || [];
     const agents = agentList.map((a) => a.name);
-    const wf = initial ? JSON.parse(JSON.stringify(initial)) : { name: '', description: '', steps: [{ id: 'step1', task: '', agent: '', gate: 'none', needs: [], approval: null, retries: 1, allow: '' }] };
+    const wf = initial ? JSON.parse(JSON.stringify(initial)) : { name: '', description: '', steps: [{ id: 'step1', kind: 'build', task: '', agent: '', gate: 'none', needs: [], approval: null, retries: 1, allow: '' }] };
+    const MAX_HUDDLE_ROLES = 5;
+    const nextRoleName = (roles) => { let i = roles.length + 1; while (roles.some((r) => r.name === `role${i}`)) i++; return `role${i}`; };
     const name = el('input', { type: 'text', value: wf.name, placeholder: 'e.g. Fix a bug with review', spellcheck: 'false' });
     const description = el('input', { type: 'text', value: wf.description || '', placeholder: 'One line: what is it for? (optional)', spellcheck: 'false' });
     const scopeSel = el('select', null, el('option', { value: 'project', text: 'This project (committed with it)' }), el('option', { value: 'ide', text: 'All my projects' }));
@@ -6021,12 +6153,30 @@
       stepsHost.replaceChildren(...wf.steps.map((s, i) => {
         const id = el('input', { type: 'text', value: s.id, style: 'width:110px', spellcheck: 'false', title: 'Letters, digits, - and _' });
         id.addEventListener('change', () => { const old = s.id; s.id = id.value.trim(); for (const o of wf.steps) o.needs = (o.needs || []).map((n) => (n === old ? s.id : n)); draw(); validate(); });
-        const task = el('textarea', { rows: '3', spellcheck: 'false', placeholder: 'What should the agent do in this step? Use {input} for the text you type when you start the workflow.' }); task.value = s.task || '';
+        const isHuddle = s.kind === 'huddle';
+        const taskHelp = isHuddle ? 'What should the roles discuss? A step that needs this one can read its merged brief with {previous}.' : 'What should the agent do in this step? Use {input} for the text you type when you start the workflow, {previous} for a huddle step it needs.';
+        const task = el('textarea', { rows: '3', spellcheck: 'false', placeholder: taskHelp }); task.value = s.task || '';
         task.addEventListener('input', () => { s.task = task.value; validate(); });
+        const kind = el('select', { title: 'Build: an agent changes files. Huddle: a few role-prompted agents each give a short opinion, then one call merges them into a brief - no files are touched.' }, el('option', { value: 'build', text: 'Build' }), el('option', { value: 'huddle', text: 'Huddle (discuss, no code)' }));
+        kind.value = isHuddle ? 'huddle' : 'build';
+        kind.addEventListener('change', () => { s.kind = kind.value; if (s.kind === 'huddle') { s.gate = 'none'; if (!s.roles || !s.roles.length) s.roles = [{ name: 'role1', prompt: '' }]; } draw(); validate(); });
         const agent = el('select', { title: 'The agent or model for this step. Without one, the default chosen when the workflow starts is used.' }, el('option', { value: '', text: 'Default agent (chosen at start)' }), ...agentList.map((a) => el('option', { value: a.name, text: agentLabel(a) })), ...(s.agent && !agents.includes(s.agent) ? [el('option', { value: s.agent, text: `${s.agent} (not configured)` })] : []));
         agent.value = s.agent || ''; agent.addEventListener('change', () => { s.agent = agent.value; });
         const gate = el('select', null, ...Object.entries(WF_GATE_LABELS).map(([v, t]) => el('option', { value: v, text: t })));
         gate.value = s.gate || 'none'; gate.addEventListener('change', () => { s.gate = gate.value; validate(); });
+        const rolesHost = el('div', { class: 'wf-huddle-roles' });
+        const drawRoles = () => {
+          const roles = s.roles || (s.roles = [{ name: 'role1', prompt: '' }]);
+          rolesHost.replaceChildren(...roles.map((r, ri) => {
+            const rname = el('input', { type: 'text', value: r.name, style: 'width:90px', spellcheck: 'false', title: 'Letters, digits, - and _' });
+            rname.addEventListener('change', () => { r.name = rname.value.trim(); validate(); });
+            const rprompt = el('input', { type: 'text', class: 'wf-role-prompt', value: r.prompt, placeholder: 'What does this role care about? e.g. "You care about rollout risk."', spellcheck: 'false' });
+            rprompt.addEventListener('input', () => { r.prompt = rprompt.value; validate(); });
+            return el('div', { class: 'line wrap' }, rname, rprompt,
+              el('button', { class: 'icon danger', title: 'Remove this role', 'aria-label': 'Remove role', disabled: roles.length === 1 ? '' : null, onclick: () => { roles.splice(ri, 1); drawRoles(); validate(); } }, ic('trash-2')));
+          }), el('div', { class: 'line' }, el('button', { disabled: roles.length >= MAX_HUDDLE_ROLES ? '' : null, onclick: () => { roles.push({ name: nextRoleName(roles), prompt: '' }); drawRoles(); validate(); } }, ic('plus'), 'Add role')));
+        };
+        if (isHuddle) drawRoles();
         const appr = el('select', null, el('option', { value: '', text: 'Follow my oversight level' }), el('option', { value: 'human', text: 'Always wait for my OK' }), el('option', { value: 'none', text: 'Never wait' }));
         appr.value = s.approval || ''; appr.addEventListener('change', () => { s.approval = appr.value || null; });
         const retries = el('input', { type: 'number', min: '0', max: '3', value: String(s.retries ?? 1), style: 'width:56px' });
@@ -6040,10 +6190,12 @@
             el('button', { class: 'icon', title: 'Move up', 'aria-label': 'Move up', disabled: i === 0 ? '' : null, onclick: () => move(i, -1) }, ic('arrow-up')),
             el('button', { class: 'icon', title: 'Move down', 'aria-label': 'Move down', disabled: i === wf.steps.length - 1 ? '' : null, onclick: () => move(i, 1) }, ic('arrow-down')),
             el('button', { class: 'icon danger', title: 'Remove this step', 'aria-label': 'Remove step', disabled: wf.steps.length === 1 ? '' : null, onclick: () => { const gone = s.id; wf.steps.splice(i, 1); for (const o of wf.steps) o.needs = (o.needs || []).filter((n) => n !== gone); draw(); validate(); } }, ic('trash-2'))),
+          el('div', { class: 'line wrap' }, 'Kind ', kind, isHuddle ? el('span', { class: 'muted small', text: `+${(s.roles || []).length} agent call(s) before the next step starts` }) : ''),
           el('div', { class: 'field' }, el('label', { text: 'Task' }), task),
           el('div', { class: 'line wrap' }, el('span', { text: 'Starts after:' }), ...after),
-          el('div', { class: 'line wrap' }, 'Agent ', agent, ' · Check ', gate),
-          el('div', { class: 'line wrap' }, 'Approval ', appr, ' · Retries after a failed check ', retries, ' · Stop after (minutes, 0 = never) ', limit));
+          el('div', { class: 'line wrap' }, isHuddle ? 'Agent for every role/merge call ' : 'Agent ', agent, isHuddle ? '' : ' · Check ', isHuddle ? '' : gate),
+          isHuddle ? el('div', { class: 'field' }, el('label', { text: 'Roles (each gives a short opinion, then one call merges them)' }), rolesHost) : '',
+          isHuddle ? el('div', { class: 'line wrap' }, 'Approval ', appr, el('span', { class: 'muted small', text: ' (there is no check to retry or time out - a huddle step has no files to check)' })) : el('div', { class: 'line wrap' }, 'Approval ', appr, ' · Retries after a failed check ', retries, ' · Stop after (minutes, 0 = never) ', limit));
       }));
     };
     draw(); validate();
@@ -6054,7 +6206,7 @@
       el('div', { class: 'field' }, el('label', { text: 'Notify me again after (minutes)' }), notifyAfter, el('span', { class: 'muted small', text: 'default 30' })),
       stepsHost,
       editorGraph,
-      el('div', { class: 'line' }, el('button', { onclick: () => { wf.steps.push({ id: nextId(), task: '', agent: '', gate: 'none', needs: wf.steps.length ? [wf.steps[wf.steps.length - 1].id] : [], approval: null, retries: 1, allow: '' }); draw(); validate(); } }, ic('plus'), 'Add step')),
+      el('div', { class: 'line' }, el('button', { onclick: () => { wf.steps.push({ id: nextId(), kind: 'build', task: '', agent: '', gate: 'none', needs: wf.steps.length ? [wf.steps[wf.steps.length - 1].id] : [], approval: null, retries: 1, allow: '' }); draw(); validate(); } }, ic('plus'), 'Add step')),
       errBox,
       el('div', { class: 'field' }, el('label', { text: 'Save for' }), scopeSel),
       el('div', { class: 'hint', text: 'Saved as a small text file you can also edit by hand or review in a pull request. “Starts after” steps run in the same worktree when there is exactly one; steps without it run in parallel.' }),
@@ -6076,6 +6228,7 @@
     const mk = (tag, attrs, text) => { const n = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs || {})) n.setAttribute(k, v); if (text !== undefined) n.textContent = text; return n; };
     const svg = mk('svg', { class: 'wf-graph', viewBox: `0 0 ${Math.max(width, 40)} ${Math.max(height, 20)}`, width: Math.max(width, 40), height: Math.max(height, 20), role: 'img', 'aria-label': `Workflow with ${nodes.length} steps` });
     const pos = new Map(nodes.map((n) => [n.id, n]));
+    const kindById = new Map(steps.map((s) => [s.id, s.kind]));
     for (const e of edges) {
       const a = pos.get(e.from); const b = pos.get(e.to);
       const x1 = a.x + node.w; const y1 = a.y + node.h / 2; const x2 = b.x; const y2 = b.y + node.h / 2; const mx = (x1 + x2) / 2;
@@ -6084,10 +6237,12 @@
     }
     for (const n of nodes) {
       const status = statusOf ? statusOf(n.id) : 'waiting';
+      const isHuddle = kindById.get(n.id) === 'huddle';
       const label = n.id.length > 15 ? `${n.id.slice(0, 14)}…` : n.id;
-      const g = mk('g', { class: `wf-g-node wf-g-${status}` });
-      g.append(mk('title', {}, `${n.id}${statusOf ? `: ${WF_LABEL[status] || status}` : ''}`));
+      const g = mk('g', { class: `wf-g-node wf-g-${status}${isHuddle ? ' wf-g-huddle' : ''}` });
+      g.append(mk('title', {}, `${n.id}${isHuddle ? ' (huddle: discuss, no code)' : ''}${statusOf ? `: ${WF_LABEL[status] || status}` : ''}`));
       g.append(mk('rect', { x: n.x, y: n.y, width: node.w, height: node.h, rx: 6 }));
+      if (isHuddle) g.append(mk('text', { x: n.x + 7, y: n.y + 11, 'font-size': '9' }, '\u{1F4AC}'));
       g.append(mk('text', { x: n.x + node.w / 2, y: n.y + node.h / 2 + 4, 'text-anchor': 'middle' }, label));
       svg.append(g);
     }
@@ -8504,6 +8659,31 @@
       renderWorkflows();
       return builtins && cardGraph && aRunning && waitsForYou && sameRun && finished && stopped && persisted && gateErr && pickers && explained && back ? true : JSON.stringify({ explained, back, builtins, cardGraph, aRunning, waitsForYou, sameRun, finished, stuck, doneBtn, bStatus: wfStepStatus(st, 'b'), stopped, persisted, gateErr, pickers, dialogDump });
     });
+    await step('workflow huddle step: role opinions feed a merge call, whose brief becomes {previous} for the step that needs it; the huddle\'s own sub-runs never linger in the run list', async () => {
+      // a shell command that actually exits on its own (unlike Echo/NoResume, which stay open at an interactive
+      // prompt after echoing - real agent commands normally sit in a live terminal, but a huddle sub-call's
+      // completion signal is the process ending, same as any unattended workflow step)
+      const mk = (name, steps) => ({ name, source: 'project', workflow: { name, description: '', steps: steps.map((x) => ({ agent: 'ExitsOnItsOwn', gate: 'none', needs: [], approval: null, retries: 1, allow: '', ...x })) } });
+      const before = (await api.runs.list()).runs.length;
+      await wfStartNew(mk('huddle-chain', [
+        { id: 'discuss', kind: 'huddle', task: 'Should we add a cache layer?', roles: [{ name: 'infra', prompt: 'You care about cost.' }, { name: 'ux', prompt: 'You care about users.' }] },
+        { id: 'build', needs: ['discuss'], task: '{previous}\n\nImplement it.' },
+      ]), '');
+      const st = [...state.workflows.values()].find((x) => x.name === 'huddle-chain');
+      const huddleDone = !!(await waitFor(() => ['passed', 'awaiting-approval'].includes(wfStepStatus(st, 'discuss')), 20000));
+      const output = st.steps.discuss && st.steps.discuss.output;
+      const hasOutput = typeof output === 'string' && output.length > 0;
+      const buildStarted = !!(await waitFor(() => [...state.terms.values()].some((t) => t.wf && t.wf.wfId === st.id && t.wf.stepId === 'build'), 15000));
+      const plan = await api.workflow.plan({ workflow: st.workflow, steps: { discuss: st.steps.discuss }, input: '' });
+      const buildPlanned = plan.start.find((s) => s.id === 'build');
+      const previousSubstituted = !!buildPlanned && hasOutput && buildPlanned.rendered === `${output}\n\nImplement it.`;
+      const noneLingering = !(await api.runs.list()).runs.some((r) => /huddle:/.test(r.name));
+      const after = (await api.runs.list()).runs.length;
+      const onlyRealStepsCounted = after === before + 1; // the build step's run only - every huddle sub-run (2 roles + 1 merge) was discarded
+      for (const x of [st]) { state.workflows.delete(x.id); await api.workflow.remove(x.id); }
+      renderWorkflows();
+      return huddleDone && hasOutput && buildStarted && previousSubstituted && noneLingering && onlyRealStepsCounted ? true : JSON.stringify({ huddleDone, hasOutput, output, buildStarted, previousSubstituted, rendered: buildPlanned && buildPlanned.rendered, noneLingering, onlyRealStepsCounted, before, after });
+    });
     await step('workflow: unattended mode ends with the process, a bad exit code relaunches with the findings, finish: merge stops with a reason', async () => {
       const mk = (name, extra, steps) => ({ name, source: 'project', workflow: { name, description: '', ...extra, steps: steps.map((x) => ({ agent: '', gate: 'none', needs: [], approval: null, retries: 1, allow: '', ...x })) } });
       await wfStartNew(mk('unatt', { mode: 'unattended' }, [{ id: 'a', task: 'step a' }]), '');
@@ -8614,7 +8794,7 @@
       const second = steps[1];
       setVal(second.querySelector('textarea'), 'Then review');
       const selects = second.querySelectorAll('select');
-      setVal(selects[1], 'tests-added'); // check
+      setVal(selects[2], 'tests-added'); // kind(0), agent(1), check(2), approval(3) - a huddle step's kind select pushed these over by one
       await sleep(500);
       const noErrors = !d.querySelector('.hint.danger').textContent;
       const graphDrawn = d.querySelectorAll('.wf-graph .wf-g-node').length === 2 && d.querySelectorAll('.wf-graph .wf-g-edge').length === 1;
@@ -9464,6 +9644,29 @@
       const shown = !!document.querySelector('#dialog .help-text');
       $('#modal').classList.add('hidden');
       return rows.includes('claude') && rows.includes('docker') && rows.includes('jev') && summary.length > 10 && jevDlg && noKey.error && walk && start && help >= 4 && shown ? true : JSON.stringify({ rows, summary, jevDlg, noKey, walk, start, help, shown });
+    });
+
+    await step('"where was I" resume banner: shown only after being away from a run\'s own tab for a while, built from its journal + fix-loop state', async () => {
+      const created = await api.runs.create({ name: 'resume banner demo', task: 'exercise the "where was I" resume banner', agent: 'Echo', allow: '' });
+      const run = created.run;
+      const entry = await newTerminal({ title: run.name, cwd: run.root, runId: run.id, watch: true, initialInput: 'echo hi\r', label: run.name, agent: 'Echo', persist: true });
+      await waitFor(() => entry.id !== null, 4000);
+      // switching away and straight back, with no real gap, must not show anything
+      showBottom('problems');
+      showBottom(entry.key);
+      const tooSoon = await waitFor(() => entry.resumeBanner, 400);
+      // backdate "when this tab was last left" past the idle threshold, then switch back to it for real
+      entry.lastUnfocusedAt = Date.now() - (RESUME_IDLE_MS + 5000);
+      showBottom(entry.key);
+      const banner = await waitFor(() => entry.resumeBanner, 4000);
+      const shown = !!banner && /resume banner/.test(banner.textContent);
+      if (shown) { setSideTab('agents'); await sleep(300); await api.shot('resume-banner'); }
+      const closeBtn = banner && banner.querySelector('.rb-close');
+      if (closeBtn) closeBtn.click();
+      const dismissed = !entry.resumeBanner;
+      if (entry.id !== null) api.pty.kill(entry.id);
+      closeTerminal(entry.key);
+      return shown && !tooSoon && dismissed ? true : JSON.stringify({ shown, tooSoon: !!tooSoon, dismissed, text: banner && banner.textContent });
     });
 
     api.smokeStep('steps done');

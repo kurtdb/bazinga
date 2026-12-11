@@ -81,6 +81,7 @@ const toolProxies = toolproxy.manager(); // helpers between Claude Code and a lo
 const containerCore = require('../core/container');
 const agentdClient = require('../daemon/agentdClient');
 const workflowCore = require('../core/workflow');
+const huddleCore = require('../core/huddle');
 const skillsCore = require('../core/skills');
 const skilldraft = require('../core/skilldraft');
 const governance = require('../core/governance');
@@ -90,6 +91,7 @@ const agentconfig = require('../core/agentconfig');
 const budgetCore = require('../core/budget');
 const { scrubEnv } = require('../core/envscrub');
 const journalCore = require('../core/journal');
+const resumeSummaryCore = require('../core/resumesummary');
 const termsession = require('../core/termsession');
 const { LspManager } = require('../core/lsp');
 const { IGNORED_DIRS, toPosix, which, listAllFiles, runShell } = require('../core/util');
@@ -1082,6 +1084,13 @@ function registerIpc() {
     return { run };
   }));
   ipcMain.handle('runs:journal', (_e, id) => safe(async () => { const ev = await runs.readJournal(requireRoot(), id); return { events: ev, text: journalCore.format(ev) }; }));
+  // "where was I": a short recap for the run behind terminal `id`, for switching back to it after a while away
+  ipcMain.handle('fixloop:resumeSummary', (_e, id) => safe(async () => {
+    const t = fixloop.terms.get(id);
+    if (!t) return { empty: true };
+    const { meta, events } = await runs.readJournalForCwd(t.root);
+    return { ...resumeSummaryCore.summarize({ events, state: { round: t.round, paused: !!t.paused } }), name: (meta && meta.name) || t.label };
+  }));
   // session replay: the run's journal merged with its commits (while prepareReview has not yet folded them away)
   ipcMain.handle('runs:replay', (_e, id) => safe(async () => {
     const base = requireRoot();
@@ -1388,6 +1397,14 @@ function registerIpc() {
     }
     return { sums };
   }));
+  // heads-up for the Fleet view: which currently-active runs already touch the same file(s) as another one, before either merges
+  ipcMain.handle('runs:overlaps', (_e) => safe(async () => {
+    const base = requireRoot();
+    const { runs: active } = await runs.listRuns(base);
+    if (active.length < 2 || active.length > 12) return { overlaps: [] }; // too many to cheaply diff on every poll
+    const sums = await Promise.all(active.map((r) => compare.summarizeRun(r)));
+    return { overlaps: compare.findOverlaps(sums).map((o) => ({ ...o, aName: sums.find((s) => s.id === o.a).name, bName: sums.find((s) => s.id === o.b).name })) };
+  }));
   // pull request status (gh / az) + work items mentioned by the run; network, so only on request
   ipcMain.handle('runs:status', (_e, id) => safe(async () => {
     const base = requireRoot();
@@ -1690,10 +1707,21 @@ function registerIpc() {
   }));
   ipcMain.handle('workflow:plan', (_e, st) => safe(async () => {
     const steps = (st && st.workflow && st.workflow.steps) || [];
-    const nx = workflowCore.nextSteps(steps, (st && st.steps) || {});
-    return { start: nx.start.map((id) => { const stp = steps.find((x) => x.id === id); return { ...stp, rendered: workflowCore.renderTask(stp, { input: st.input }) }; }), reason: nx.reason };
+    const stateSteps = (st && st.steps) || {};
+    const nx = workflowCore.nextSteps(steps, stateSteps);
+    return {
+      start: nx.start.map((id) => {
+        const stp = steps.find((x) => x.id === id);
+        const dep = stp.needs.length === 1 ? stateSteps[stp.needs[0]] : null; // same "exactly one dependency" rule the worktree-continuation logic uses
+        return { ...stp, rendered: workflowCore.renderTask(stp, { input: st.input, previous: (dep && dep.output) || '' }) };
+      }),
+      reason: nx.reason,
+    };
   }));
   ipcMain.handle('workflow:after', (_e, o = {}) => safe(async () => workflowCore.afterGate(o.step, { gatePassed: !!o.gatePassed, attempts: o.attempts, approvalDefault: !!o.approvalDefault })));
+  // Prompt text for a huddle step's role/merge sub-calls (core/huddle.js is Electron-free, so the renderer cannot require it itself).
+  ipcMain.handle('workflow:huddleRoleTask', (_e, o = {}) => safe(async () => ({ task: huddleCore.roleOpinionTask(o.role, o.task) })));
+  ipcMain.handle('workflow:huddleMergeTask', (_e, o = {}) => safe(async () => ({ task: huddleCore.mergeTask(o.task, o.opinions) })));
   ipcMain.handle('workflow:gate', (_e, opts = {}) => safe(async () => {
     const base = requireRoot();
     const { run } = await runs.findRun(base, opts.runId);
