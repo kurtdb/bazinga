@@ -3703,6 +3703,7 @@
     const ccMem = el('input', { type: 'text', value: ccCur.memory, style: 'width:60px' });
     const ccCpu = el('input', { type: 'text', value: ccCur.cpus, style: 'width:50px' });
     const ccEnv = el('input', { type: 'text', value: (ccCur.passEnv || []).join(' '), placeholder: 'e.g. ANTHROPIC_API_KEY', spellcheck: 'false' });
+    const linkDirsIn = el('input', { type: 'text', value: (settings.runLinkDirs || []).join(' '), placeholder: 'folder names, space separated (e.g. node_modules .venv vendor)', spellcheck: 'false' });
     const levels = defaults.oversightLevels || {};
     const lvlSel = el('select', null, el('option', { value: '', text: 'Custom (use the individual settings below)' }), ...Object.entries(levels).map(([id, l]) => el('option', { value: id, text: l.label })));
     lvlSel.value = settings.oversight || '';
@@ -3817,6 +3818,8 @@
       next.agentHooks = hooksOn.checked;
       next.memory = { enabled: memOn.checked };
       next.mcp = { server: mcpOn.checked };
+      next.osc7501 = { enabled: oscOn.checked };
+      setOrDrop('runLinkDirs', linkDirsIn.value.trim() ? linkDirsIn.value.trim().split(/\s+/) : undefined);
       next.fleet = { staleMinutes: Math.min(120, Math.max(1, Number(flStale.value) || 5)), prices: Object.fromEntries(flPrices.value.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => l.split(/\s+/)).filter((p) => p.length === 3 && Number(p[1]) >= 0 && Number(p[2]) >= 0).map(([k, pin, pout]) => [k.toLowerCase(), [Number(pin), Number(pout)]])) };
       next.ollama = { baseUrl: serverUrl(), keepWarm: warmOn.checked, unloadOthers: unloadOn.checked, noThink: noThinkOn.checked, repair: repairOn.checked, lean: leanOn.checked, restrictTools: restrictOn.checked, testMinutes: Math.min(120, Math.max(2, parseInt(testMin.value, 10) || 15)), maxOutputTokens: Math.min(32000, Math.max(1024, parseInt(maxOut.value, 10) || 8192)), keepAlive: /^\d+[smh]$/.test(warmFor.value.trim()) ? warmFor.value.trim() : '15m' };
       next.agentEnv = { scrub: scrubOn.checked, allow: scrubAllow.value.split(/[\s,]+/).filter(Boolean) };
@@ -4017,6 +4020,7 @@
     const hooksOn = el('input', { type: 'checkbox' }); hooksOn.checked = settings.agentHooks !== false;
     const memOn = el('input', { type: 'checkbox' }); memOn.checked = !!(settings.memory && settings.memory.enabled === true);
     const mcpOn = el('input', { type: 'checkbox' }); mcpOn.checked = !!(settings.mcp && settings.mcp.server === true);
+    const oscOn = el('input', { type: 'checkbox' }); oscOn.checked = !!(settings.osc7501 && settings.osc7501.enabled === true);
     const fleetCur = { ...defaults.fleet, ...(settings.fleet || {}) };
     const flStale = num(fleetCur.staleMinutes, 5, 1, 120);
     const flPrices = el('textarea', { rows: '3', spellcheck: 'false', placeholder: 'sonnet 3 15\nopus 15 75\nhaiku 0.8 4' });
@@ -4050,6 +4054,7 @@
         el('label', { class: 'check', title: 'Claude Code talks to the model through a small helper inside Bazinga. When the model prints a tool call as text, or uses wrong argument names or a relative path, the helper turns it into a correct tool call.' }, repairOn, ' Repair tool calls of local models (printed as text, wrong argument names, relative paths)'),
         el('label', { class: 'check', title: 'Claude Code sends tens of thousands of characters of instructions with every request. A local model has to read them again each time. This sends it a short version instead, with your standing instructions.' }, leanOn, ' Send local models a slimmer prompt (much faster, fewer tools explained)'),
         el('label', { class: 'check', title: 'Claude Code tells Bazinga itself when it has finished (Stop hook) or needs permission (Notification hook), through a settings file added with --settings and a server on 127.0.0.1. Workflows no longer depend on guessing from a quiet terminal. The guess stays as a fallback.' }, hooksOn, ' Claude Code reports when it is done (hooks)'),
+        el('label', { class: 'check', title: 'Listens for the open OSC 7501 status protocol (any CLI that emits it, not just Claude Code) as another "needs attention" signal, alongside hooks and the quiet-terminal guess.' }, oscOn, ' Also watch for the OSC 7501 status protocol'),
         el('label', { class: 'check', title: 'A small per-project memory: every run gets a short, capped summary of facts earlier agents asked to remember, and can look up more or save a new one with the recall/remember MCP tools. This also turns on Bazinga’s MCP connection for the run, so the agent can also see other runs and ask to start new ones (same as "Expose Bazinga as an MCP server") - they share one connection. Cloud Claude Code agents only; off by default.' }, memOn, ' Agent memory for this project (recall/remember)'),
         el('label', { class: 'check', title: 'Lets a cloud Claude Code run see Bazinga\'s own list_runs/run_status/start_run tools, without the per-project memory above (recall/remember). Turned on automatically whenever agent memory is on, since both share one MCP connection - this is for wanting the run-control tools alone. Cloud Claude Code agents only; off by default.' }, mcpOn, ' Expose Bazinga as an MCP server (list_runs, run_status, start_run)'),
         el('label', { class: 'check', title: 'Adds --tools Read,Write,Edit,Bash,Glob,Grep, --disable-slash-commands and --strict-mcp-config to Claude Code on a local model, whatever an older saved button says. Without it a small model can load skills and start subagents of its own, which takes hours.' }, restrictOn, ' Local models get only file and shell tools: no skills, subagents or MCP servers'),
@@ -4108,7 +4113,9 @@
         el('div', { class: 'line wrap' }, 'Pass these variables in: ', ccEnv),
         el('div', { class: 'hint', text: 'The button above builds the image (or by hand: docker build -t bazinga-agent:latest docker/agent). Log in to the agent inside the container once (kept in a Docker volume), or pass an API key variable. Applies to “New agent run”; the toolbar agent buttons still run on your machine. A container does not protect the repository’s git data or what the agent sends over the network.' }),
         el('div', { class: 'line' }, 'Time budget per run: ', budgetIn, ' minutes of active agent work (0 = unlimited)'),
-        el('div', { class: 'hint', text: 'When the budget is used you are notified and the fix loop stops for that run. Your own shells are never scrubbed.' })),
+        el('div', { class: 'hint', text: 'When the budget is used you are notified and the fix loop stops for that run. Your own shells are never scrubbed.' }),
+        el('div', { class: 'line wrap' }, 'Also symlink these folders from the main checkout into every new agent worktree: ', linkDirsIn),
+        el('div', { class: 'hint', text: 'For folders not tracked by git that an agent still needs (e.g. node_modules, .venv, vendor) - without this, a fresh worktree starts without them.' })),
       languageServers: el('div', { class: 'field' }, el('div', { class: 'agent-head', text: 'Language servers (optional)' }),
         el('label', { class: 'check' }, lspOn, ' Hover, go to definition, find references, completion and diagnostics from installed language servers'),
         ...Object.entries(lspCmd).map(([name, input]) => el('div', { class: 'line' }, el('span', { class: 'lsp-name', text: name }), input)),
@@ -4171,7 +4178,35 @@
       const next = ids[(ids.indexOf(tabId) + (e.key === 'ArrowRight' ? 1 : ids.length - 1)) % ids.length];
       showTab(next); tabBtns.get(next).focus();
     });
-    $('#dialog').replaceChildren(f.title, tabBar, el('div', { class: 'set-body' }, ...panels.values()), f.footnote, f.actions);
+    // search: hides non-matching fields (harmless - Save reads every field's JS reference regardless of
+    // visibility, same as a field hidden by its tab being inactive) and the tabs that have no match left,
+    // jumping to the first matching tab only when the one currently open no longer has one.
+    const searchIn = el('input', { type: 'text', id: 'set-search', placeholder: 'Search settings…', spellcheck: 'false', 'aria-label': 'Search settings' });
+    const searchableKeys = TABS.flatMap((t) => t[2]);
+    const applySearch = () => {
+      const q = searchIn.value.trim().toLowerCase();
+      if (!q) {
+        for (const k of searchableKeys) f[k].classList.remove('hidden');
+        for (const btn of tabBtns.values()) btn.classList.remove('hidden');
+        return;
+      }
+      let currentStillMatches = false;
+      let firstMatch = null;
+      for (const [id, , keys] of TABS) {
+        let tabHasMatch = false;
+        for (const k of keys) {
+          const match = (f[k].textContent || '').toLowerCase().includes(q);
+          f[k].classList.toggle('hidden', !match);
+          if (match) tabHasMatch = true;
+        }
+        tabBtns.get(id).classList.toggle('hidden', !tabHasMatch);
+        if (tabHasMatch && firstMatch === null) firstMatch = id;
+        if (id === tabId && tabHasMatch) currentStillMatches = true;
+      }
+      if (!currentStillMatches && firstMatch) showTab(firstMatch);
+    };
+    searchIn.addEventListener('input', applySearch);
+    $('#dialog').replaceChildren(el('div', { class: 'set-head' }, f.title, searchIn), tabBar, el('div', { class: 'set-body' }, ...panels.values()), f.footnote, f.actions);
     showTab(tabId);
     $('#modal').classList.remove('hidden');
   }
