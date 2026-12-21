@@ -316,6 +316,7 @@
     review: { used: false, running: false, output: '', error: '' },
     todos: { items: [], scanning: false, truncated: false },
     bookmarks: new Map(), // rel -> Set<line> - local to this machine (session.json), not git-shared
+    conversation: { items: [], loading: false, loaded: false }, // pull-on-open cache of conversation:list, see renderConversation
     commitMsg: '',
     task: { allow: '', summary: '', baseline: null, reviewed: {}, started: null },
     scope: null,
@@ -2571,6 +2572,55 @@
     host.replaceChildren(head, body);
     renderBottomTabs();
   }
+  const CONV_LABEL = { delegated: 'Asked', 'delegated-result': 'Replied', 'huddle-opinion': 'Huddle opinion', 'huddle-brief': 'Huddle brief' };
+  /** Merges the journaled start_run/delegate exchanges (fetched into state.conversation.items by refreshConversation)
+   * with huddle opinions/briefs already sitting in memory in state.workflows - no separate fetch needed for those. */
+  function conversationItems() {
+    const items = (state.conversation.items || []).map((e) => ({
+      t: e.t, text: e.text, kind: e.kind, agent: e.data && e.data.agent, runId: e.runId, subRunId: e.data && e.data.subRunId,
+    }));
+    for (const st of state.workflows.values()) {
+      for (const step of st.workflow.steps) {
+        if (step.kind !== 'huddle') continue;
+        const info = st.steps[step.id];
+        if (!info) continue;
+        for (const op of info.opinions || []) items.push({ t: 0, text: op.text, kind: 'huddle-opinion', agent: op.name, workflowId: st.id });
+        if (info.output) items.push({ t: 0, text: info.output, kind: 'huddle-brief', workflowId: st.id });
+      }
+    }
+    return items.sort((a, b) => (a.t || 0) - (b.t || 0));
+  }
+  async function refreshConversation() {
+    state.conversation.loading = true;
+    renderConversation();
+    const res = await api.conversation.list().catch(() => ({ items: [] }));
+    state.conversation.items = (res && res.items) || [];
+    state.conversation.loading = false;
+    state.conversation.loaded = true;
+    renderConversation();
+  }
+  function renderConversation() {
+    const host = $('#conversation');
+    if (!host) return;
+    const list = conversationItems();
+    const head = el('div', { class: 'p-head' },
+      el('span', { class: 'p-summary', text: state.conversation.loading ? 'Loading…' : `${list.length} message${list.length === 1 ? '' : 's'}` }),
+      el('span', { class: 'spacer' }),
+      el('button', { title: 'Refresh', onclick: () => refreshConversation() }, ic('refresh-cw'), 'Refresh'));
+    const body = el('div');
+    for (const m of list) {
+      const openRun = m.runId || m.subRunId;
+      body.append(el('div', { class: 'finding' },
+        el('span', { class: 'loc', text: m.t ? new Date(m.t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '' }),
+        el('span', { class: 'chip', text: CONV_LABEL[m.kind] || m.kind }),
+        m.agent ? el('span', { class: 'muted', text: m.agent }) : null,
+        el('span', { text: m.text || '' }),
+        openRun ? el('button', { class: 'icon', title: 'Open the run', 'aria-label': 'Open run', onclick: () => { const r = state.runs && state.runs.runs.find((x) => x.id === openRun); if (r) reviewRun(r); } }, ic('eye')) : null));
+    }
+    if (!list.length && !state.conversation.loading) body.append(el('div', { class: 'empty', text: 'Nothing yet - delegate, start_run, or a huddle step will show up here once your agents start talking to each other.' }));
+    host.replaceChildren(head, body);
+    renderBottomTabs();
+  }
   function paintBookmarksIfOpen(rel) { if (state.models.has(rel)) paintBookmarks(rel); }
   function jumpBookmark(dir) {
     const list = allBookmarks();
@@ -2827,6 +2877,9 @@
     { const bmCount = allBookmarks().length;
       tabs.push(el('div', { class: `btab${state.bottom === 'bookmarks' ? ' active' : ''}`, onclick: () => showBottom('bookmarks') },
         ic('bookmark'), 'Bookmarks', bmCount ? el('span', { class: 'badge', text: `(${bmCount})` }) : null)); }
+    { const ccCount = conversationItems().length;
+      tabs.push(el('div', { class: `btab${state.bottom === 'conversation' ? ' active' : ''}`, onclick: () => showBottom('conversation') },
+        ic('bot'), 'Team chat', ccCount ? el('span', { class: 'badge', text: `(${ccCount})` }) : null)); }
     tabs.push(el('div', { class: `btab${state.bottom === 'outline' ? ' active' : ''}`, onclick: () => showBottom('outline') }, ic('list-tree'), 'Outline'));
     if (state.debug.open) tabs.push(el('div', { class: `btab${state.bottom === 'debug' ? ' active' : ''}`, onclick: () => showBottom('debug') }, ic('bug'), 'Debug', el('span', { class: 'x', onclick: (e) => { e.stopPropagation(); closeDebug(); } }, ic('x'))));
     if (state.debugger.open) tabs.push(el('div', { class: `btab${state.bottom === 'debugger' ? ' active' : ''}`, onclick: () => showBottom('debugger') }, ic('octagon-pause'), 'Run & Debug', el('span', { class: 'x', onclick: (e) => { e.stopPropagation(); closeDebugger(); } }, ic('x'))));
@@ -2875,12 +2928,15 @@
     if (key === 'todos' && !state.todos.items.length && !state.todos.scanning) scanTodos();
     $('#bookmarks').style.display = key === 'bookmarks' ? 'block' : 'none';
     if (key === 'bookmarks') renderBookmarks();
+    $('#conversation').style.display = key === 'conversation' ? 'block' : 'none';
+    if (key === 'conversation' && !state.conversation.loaded && !state.conversation.loading) refreshConversation();
+    else if (key === 'conversation') renderConversation();
     $('#outline').style.display = key === 'outline' ? 'block' : 'none';
     if (key === 'outline') renderOutline();
     $('#debug').style.display = key === 'debug' ? 'flex' : 'none';
     if (key === 'debug') pollDebug();
     $('#debugger').style.display = key === 'debugger' ? 'flex' : 'none';
-    const isTerm = key !== 'problems' && key !== 'review' && key !== 'todos' && key !== 'bookmarks' && key !== 'outline' && key !== 'debug' && key !== 'debugger';
+    const isTerm = key !== 'problems' && key !== 'review' && key !== 'todos' && key !== 'bookmarks' && key !== 'conversation' && key !== 'outline' && key !== 'debug' && key !== 'debugger';
     $('#terms').style.display = isTerm ? 'block' : 'none';
     for (const t of state.terms.values()) t.container.classList.toggle('active', t.key === key);
     renderBottomTabs();
@@ -3111,7 +3167,7 @@
       if (t.printMode && t.wf) { dbg('workflow', `step ${t.wf.stepId}: the unattended agent ended with exit code ${code}`); setTimeout(() => wfOnIdle(t, { force: true, exitCode: code }).catch((e) => setStatus(`Workflow: ${e.message}`)), 0); }
       t.term.write(`\r\n\x1b[90m[process exited with code ${code}]\x1b[0m\r\n`);
     }
-    resolveHuddleWaiter(id, { exitCode: code });
+    resolveDoneWaiter(id, { exitCode: code });
     renderBottomTabs();
     if (typeof renderAgentsPane === 'function') renderAgentsPane();
   });
@@ -3714,7 +3770,9 @@
       const lv = lvlSel.value;
       for (const c of levelDependent) c.disabled = !!lv;
       const proj = state.project && state.project.oversight;
-      lvlHint.textContent = (lv ? levels[lv].summary + ' The fix loop and merge guard settings below are set by the level.' : 'No level: the individual settings below apply.')
+      lvlHint.textContent = (lv ? levels[lv].summary + ' The fix loop and merge guard settings below are set by the level.'
+          + (lv === 'autonomous' ? ' It also approves an agent’s own start_run/delegate calls automatically, not just the merge at the end.' : '')
+        : 'No level: the individual settings below apply.')
         + (proj && proj.source === 'project' ? ` This project sets “${proj.label}” in .ide/config.json, which takes precedence here.` : '');
       amHint.textContent = lv === 'autonomous' ? 'This level turns auto-merge on by default (still only once the guard is clean and the scorecard backs it).'
         : lv ? 'This level does not touch auto-merge; pick “Custom” to control it yourself.' : '';
@@ -5094,6 +5152,10 @@
     const st = (fleetUi.view && BazingaBoard.stateOfRun(run, fleetUi.view.rows)) || null;
     return { id: run.id, name: run.name, agent: run.agent || '', branch: run.branch, files: run.files, commits: run.commits || 0, state: st === 'running' ? 'working' : st === 'waiting' ? 'waiting for approval' : st === 'idle' ? 'waiting for the user' : st === 'stale' ? 'possibly stuck' : 'finished', task: (run.task || '').slice(0, 300) };
   };
+  // Autonomous already lets the fix loop and merge guard run unattended (oversight.js); skipping this
+  // confirm dialog too - instead of blocking on one nobody is there to click - is that precedent one step
+  // earlier in the pipeline. Mirrors wfApprovalDefault()'s own read of state.project.oversight.
+  const mcpAutoApproved = () => { const o = state.project && state.project.oversight; return !!(o && o.level === 'autonomous'); };
   api.mcp.onCall(async (reqId, method, args) => {
     let result;
     try {
@@ -5110,12 +5172,35 @@
         const callerTerm = [...state.terms.values()].find((t) => t.id === args.caller);
         const agents = (state.project && state.project.config && state.project.config.agents) || [];
         const agent = agents.find((a) => a.name === args.agent) || (callerTerm && callerTerm.agent && agents.find((a) => a.name === callerTerm.agent)) || agents[0];
+        const auto = mcpAutoApproved();
         if (!agent) result = { error: 'No agent is configured in Bazinga.' };
-        else if (!window.confirm(`${callerTerm ? `The agent “${callerTerm.title}”` : 'An agent'} asks Bazinga to start a new agent run (${agentLabel(agent)}):\n\n${String(args.task).slice(0, 600)}\n\nStart it?`)) result = { error: 'The user declined.' };
+        else if (!auto && !window.confirm(`${callerTerm ? `The agent “${callerTerm.title}”` : 'An agent'} asks Bazinga to start a new agent run (${agentLabel(agent)}):\n\n${String(args.task).slice(0, 600)}\n\nStart it?`)) result = { error: 'The user declined.' };
         else {
+          if (auto) dbg('hook', `mcp: ${callerTerm ? `“${callerTerm.title}”` : 'an agent'} started a run (${agentLabel(agent)}) without asking - oversight is Autonomous: ${String(args.task).slice(0, 200)}`);
           const name = String(args.name || '').trim() || String(args.task).split(/\s+/).slice(0, 5).join(' ');
           const started = await startRun({ task: String(args.task), name, agent, allow: '', activate: false });
           result = started ? { id: started.run.id, name: started.run.name, branch: started.run.branch, note: 'Started. Use run_status to follow it.' } : { error: 'The run could not be started.' };
+        }
+      } else if (method === 'delegate') {
+        const callerTerm = [...state.terms.values()].find((t) => t.id === args.caller);
+        const agents = (state.project && state.project.config && state.project.config.agents) || [];
+        const agent = agents.find((a) => a.name === args.agent) || (callerTerm && callerTerm.agent && agents.find((a) => a.name === callerTerm.agent)) || agents[0];
+        const auto = mcpAutoApproved();
+        if (!agent) result = { error: 'No agent is configured in Bazinga.' };
+        else if (!auto && !window.confirm(`${callerTerm ? `The agent “${callerTerm.title}”` : 'An agent'} asks Bazinga to start a new agent run (${agentLabel(agent)}) and wait for it to finish:\n\n${String(args.task).slice(0, 600)}\n\nStart it? It stays in your run list afterward to review/merge yourself, like any other run.`)) result = { error: 'The user declined.' };
+        else {
+          if (auto) dbg('hook', `mcp: ${callerTerm ? `“${callerTerm.title}”` : 'an agent'} started a run (${agentLabel(agent)}) and waited for it, without asking - oversight is Autonomous: ${String(args.task).slice(0, 200)}`);
+          const name = String(args.name || '').trim() || String(args.task).split(/\s+/).slice(0, 5).join(' ');
+          const started = await startRun({ task: String(args.task), name, agent, allow: '', activate: false });
+          if (!started) result = { error: 'The run could not be started.' };
+          else {
+            const waitMs = Math.min(60, Math.max(1, Number(args.waitMinutes) || 10)) * 60000;
+            const info = await Promise.race([awaitTerminalDone(started.entry), new Promise((res) => setTimeout(() => res({ timedOut: true }), waitMs))]);
+            const run = (state.runs && state.runs.runs.find((r) => r.id === started.run.id)) || started.run;
+            result = info.timedOut
+              ? { id: run.id, name: run.name, branch: run.branch, note: `Still going after ${waitMs / 60000} minutes. Call run_status yourself to keep checking on it.` }
+              : { ...mcpRunInfo(run), lastMessage: termBufferText(started.entry).slice(-3000), note: 'Finished. It stays in your run list to review/merge yourself - delegating does not merge it into anything.' };
+          }
         }
       } else result = { error: `Unknown request ${method}` };
     } catch (err) { result = { error: String((err && err.message) || err) }; }
@@ -5895,18 +5980,20 @@
   const lastAgentName = () => { try { return localStorage.getItem('bazinga.lastAgent') || ''; } catch { return ''; } };
   const rememberAgent = (name) => { try { if (name) localStorage.setItem('bazinga.lastAgent', String(name)); } catch { /* no storage */ } };
   /** Which agent runs a workflow step: chosen for the step when starting > set in the workflow file > the default chosen when starting > the one used last > the first. */
-  // A huddle step's role/merge sub-calls always run unattended (claude -p): the process ending is their
-  // done signal, same convention workflow.js documents for unattended workflow steps. Resolved from
-  // whichever completion signal actually arrives for that terminal - a bare exit, or the generic
-  // "this terminal went quiet" guess - since container/unattended edge cases can affect which one fires.
-  const huddleWaiters = new Map(); // terminal id -> resolve({exitCode})
-  function awaitAgentIdle(entry) {
-    return new Promise((resolve) => { huddleWaiters.set(entry.id, resolve); });
+  // Waiting for a terminal to reach a done state, for anything that starts a real worktree-backed run and
+  // needs to know when it's over: a huddle step's role/merge sub-calls (unattended, claude -p - the process
+  // ending is their done signal, same convention workflow.js documents for unattended workflow steps) and
+  // delegate's synchronous sub-run wait. Resolved from whichever completion signal actually arrives for that
+  // terminal - a bare exit, or the generic "this terminal went quiet" guess - since container/unattended
+  // edge cases can affect which one fires.
+  const doneWaiters = new Map(); // terminal id -> resolve({exitCode})
+  function awaitTerminalDone(entry) {
+    return new Promise((resolve) => { doneWaiters.set(entry.id, resolve); });
   }
-  function resolveHuddleWaiter(id, info) {
-    const resolve = huddleWaiters.get(id);
+  function resolveDoneWaiter(id, info) {
+    const resolve = doneWaiters.get(id);
     if (!resolve) return;
-    huddleWaiters.delete(id);
+    doneWaiters.delete(id);
     resolve(info || {});
   }
   function pickWorkflowAgent(step, st, agents) {
@@ -5929,7 +6016,7 @@
     if (res.error) { dbg('workflow', `huddle: ${name}: could not start - ${res.error}`); return ''; }
     const entry = await launchAgent(res.run, agent, task, cc, { unattended: true, workflow: true });
     let text = '';
-    if (entry) { await awaitAgentIdle(entry); text = termBufferText(entry); }
+    if (entry) { await awaitTerminalDone(entry); text = termBufferText(entry); }
     await api.runs.discard(res.run.id, 'skip', `huddle: ${name}`).catch(() => {});
     return text;
   }
@@ -5943,7 +6030,7 @@
     const { task: mergeTask } = await api.workflow.huddleMergeTask({ task: step.rendered, opinions });
     const brief = (await wfRunHuddleCall(`huddle: ${step.id}/merge`, mergeTask, agent, cc)).trim();
     const needsHuman = step.approval === 'human';
-    st.steps[step.id] = { status: needsHuman ? 'awaiting-approval' : 'passed', output: brief || step.rendered };
+    st.steps[step.id] = { status: needsHuman ? 'awaiting-approval' : 'passed', output: brief || step.rendered, opinions };
     await wfPersist(st);
     dbg('workflow', `step ${step.id}: huddle done, brief is ${brief ? `${brief.length} chars` : 'empty - falling back to the step\'s own task text'}`);
     // deferred, not awaited here: wfAdvance's own for-loop (the caller of this function) is still mid-iteration
@@ -6067,7 +6154,7 @@
     await wfPersist(st);
     if (next.status === 'passed') { dbg('workflow', `step ${step.id}: passed, starting what comes next`); await wfAdvance(st); }
   }
-  api.onAgentIdle((id, info) => { for (const t of state.terms.values()) if (t.id === id) t.signal = info && info.hook ? 'hook' : 'quiet'; for (const t of state.terms.values()) if (t.id === id && info && info.hook) t.prompt = null; for (const t of state.terms.values()) if (t.id === id) dbg('idle', `window heard: terminal ${id} (${t.title}) is idle${info && info.hook ? ' (Claude Code said it finished)' : ' (guessed from a quiet terminal)'}${t.wf ? `, linked to workflow step ${t.wf.stepId}` : ', not part of a workflow'}`); for (const t of state.terms.values()) if (t.id === id && t.wf) wfOnIdle(t).catch((e) => setStatus(`Workflow: ${e.message}`)); resolveHuddleWaiter(id, {}); });
+  api.onAgentIdle((id, info) => { for (const t of state.terms.values()) if (t.id === id) t.signal = info && info.hook ? 'hook' : 'quiet'; for (const t of state.terms.values()) if (t.id === id && info && info.hook) t.prompt = null; for (const t of state.terms.values()) if (t.id === id) dbg('idle', `window heard: terminal ${id} (${t.title}) is idle${info && info.hook ? ' (Claude Code said it finished)' : ' (guessed from a quiet terminal)'}${t.wf ? `, linked to workflow step ${t.wf.stepId}` : ', not part of a workflow'}`); for (const t of state.terms.values()) if (t.id === id && t.wf) wfOnIdle(t).catch((e) => setStatus(`Workflow: ${e.message}`)); resolveDoneWaiter(id, {}); });
 
   async function wfAction(st, stepId, action) {
     const cur = st.steps[stepId] || {};

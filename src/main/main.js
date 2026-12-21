@@ -91,6 +91,7 @@ const agentconfig = require('../core/agentconfig');
 const budgetCore = require('../core/budget');
 const { scrubEnv } = require('../core/envscrub');
 const journalCore = require('../core/journal');
+const conversationCore = require('../core/conversation');
 const resumeSummaryCore = require('../core/resumesummary');
 const termsession = require('../core/termsession');
 const { LspManager } = require('../core/lsp');
@@ -731,7 +732,25 @@ const mcpServer = new BazingaMcp({
   handlers: {
     listRuns: (caller) => rendererCall('listRuns', { caller }),
     runStatus: (caller, id) => rendererCall('runStatus', { caller, id }),
-    startRun: (caller, args) => rendererCall('startRun', { caller, ...args }, 5 * 60000),
+    // Journaled onto the caller's own run, before and after, so "team chat" (conversation.js) has a real
+    // ask-time and reply-time even though start_run/delegate's actual result only ever reached the calling
+    // agent, never the human, before this.
+    startRun: async (caller, args) => {
+      const r = rootForCaller(caller);
+      if (r) runs.journalEvent(r, { kind: 'delegated', text: `Asked ${args.agent || 'an agent'} to (fire-and-forget): ${String(args.task || '').slice(0, 200)}`, data: { tool: 'start_run', agent: args.agent || '' } });
+      const result = await rendererCall('startRun', { caller, ...args }, 5 * 60000);
+      if (r) runs.journalEvent(r, { kind: 'delegated-result', text: result && result.error ? `Declined or failed: ${result.error}` : (result.note || `Started (run ${result.id}).`), data: { tool: 'start_run', agent: args.agent || '', subRunId: result && result.id } });
+      return result;
+    },
+    // waitMinutes (capped at 60 in the tool schema) is enforced renderer-side; this outer timeout is just a
+    // safety net so a wedged renderer can't hang the MCP HTTP connection forever.
+    delegate: async (caller, args) => {
+      const r = rootForCaller(caller);
+      if (r) runs.journalEvent(r, { kind: 'delegated', text: `Asked ${args.agent || 'an agent'} to: ${String(args.task || '').slice(0, 200)}`, data: { tool: 'delegate', agent: args.agent || '' } });
+      const result = await rendererCall('delegate', { caller, ...args }, 65 * 60000);
+      if (r) runs.journalEvent(r, { kind: 'delegated-result', text: result && result.error ? `Declined or failed: ${result.error}` : String(result.lastMessage || result.note || '').slice(0, 280), data: { tool: 'delegate', agent: args.agent || '', subRunId: result && result.id } });
+      return result;
+    },
     // pure file I/O against a per-project store - no renderer-held state, no confirmation dialog needed (unlike startRun)
     recall: (caller, args) => {
       const r = rootForCaller(caller);
@@ -1084,6 +1103,8 @@ function registerIpc() {
     return { run };
   }));
   ipcMain.handle('runs:journal', (_e, id) => safe(async () => { const ev = await runs.readJournal(requireRoot(), id); return { events: ev, text: journalCore.format(ev) }; }));
+  // Across every run's journal in this project, active or long since merged/discarded - journals outlive the worktree.
+  ipcMain.handle('conversation:list', () => safe(async () => ({ items: conversationCore.collect(await runs.journalDir(requireRoot())) })));
   // "where was I": a short recap for the run behind terminal `id`, for switching back to it after a while away
   ipcMain.handle('fixloop:resumeSummary', (_e, id) => safe(async () => {
     const t = fixloop.terms.get(id);

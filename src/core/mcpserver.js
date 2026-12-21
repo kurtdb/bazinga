@@ -21,6 +21,7 @@ const fail = (message) => ({ isError: true, content: [{ type: 'text', text: Stri
 
 class BazingaMcp {
   /** handlers: { listRuns(caller), runStatus(caller, id), startRun(caller, { task, name, agent }),
+   *   delegate(caller, { task, name, agent, waitMinutes }),
    *   recall(caller, { query, path, limit }), remember(caller, { text, files }) } -> value | { error } */
   constructor({ handlers, log = () => {} } = {}) {
     this.handlers = handlers;
@@ -50,12 +51,20 @@ class BazingaMcp {
     server.registerTool('list_runs', { description: 'List the agent runs in this Bazinga project: id, name, agent, branch, how many files changed and whether the run is working, waiting for the user, or finished.' }, () => run(() => h.listRuns(caller.id)));
     server.registerTool('run_status', { description: 'Details of one agent run: state, changed files, commits, tokens used, subagents, last error.', inputSchema: { id: z.string().max(100).describe('Run id from list_runs') } }, ({ id }) => run(() => h.runStatus(caller.id, id)));
     server.registerTool('start_run', {
-      description: 'Ask Bazinga to start another agent run in its own git worktree. The user is shown a confirmation dialog with your task text and must accept. Use it for work that is independent of what you are doing.',
+      description: 'Ask Bazinga to start another agent run in its own git worktree. The user is shown a confirmation dialog with your task text and must accept - unless their oversight level is set to Autonomous, in which case it starts without asking. Use it for work that is independent of what you are doing.',
       inputSchema: { task: z.string().min(5).max(8000).describe('The complete task for the new agent'), name: z.string().max(60).optional(), agent: z.string().max(60).optional().describe('Name of a configured agent; default: the same kind as yours') },
     }, ({ task, name, agent }) => run(async () => {
       if (caller.starts >= MAX_STARTS) return { error: `This agent has already asked for ${MAX_STARTS} runs; ask the user.` };
       caller.starts++;
       return h.startRun(caller.id, { task, name, agent });
+    }));
+    server.registerTool('delegate', {
+      description: 'Start another agent run and WAIT (up to waitMinutes, default 10, max 60) for it to finish, then get back what it did - its own closing message plus files/commits changed - so you can use the result before continuing. The user is shown the same confirmation dialog as start_run (skipped the same way under Autonomous oversight). Unlike start_run (fire-and-forget, for work independent of yours), use this only when you need the sub-run\'s result before continuing your own task. The sub-run is left as an ordinary run afterward for the user to review/merge - delegating does not merge its changes into anything.',
+      inputSchema: { task: z.string().min(5).max(8000).describe('The complete task for the delegated agent'), name: z.string().max(60).optional(), agent: z.string().max(60).optional().describe('Name of a configured agent; default: the same kind as yours'), waitMinutes: z.number().min(1).max(60).optional().describe('How long to wait before giving up and telling you to poll run_status yourself; default 10') },
+    }, ({ task, name, agent, waitMinutes }) => run(async () => {
+      if (caller.starts >= MAX_STARTS) return { error: `This agent has already asked for ${MAX_STARTS} runs; ask the user.` };
+      caller.starts++;
+      return h.delegate(caller.id, { task, name, agent, waitMinutes });
     }));
     server.registerTool('recall', {
       description: 'Look up things earlier agent runs learned about this codebase (gotchas, prior breakage, notes about a file). Simple keyword/path filtering, not semantic search.',

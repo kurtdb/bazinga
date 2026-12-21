@@ -73,7 +73,7 @@ const DESCRIPTIONS = {
   reviewCommand: 'The command the AI-review feature pipes its prompt into on stdin.',
   // SCHEMA-only keys (no entry in DEFAULT_CONFIG - unset until you add one):
   telemetry: 'OpenTelemetry export of agent-run spans. Runs by default; set telemetry.otel: false to turn it off.',
-  mcp: 'Expose Bazinga itself as an MCP server other agents/tools can call. Off by default; mcp.server: true turns it on.',
+  mcp: 'Expose Bazinga itself as an MCP server other agents/tools can call (list_runs, run_status, start_run, delegate). Off by default; mcp.server: true turns it on.',
   memory: 'A small per-project memory an agent can read on every run (a capped summary) and query/append to mid-run with the recall/remember MCP tools. Off by default; memory.enabled: true turns it on - and also turns on the MCP connection for that run, like mcp.server, since recall/remember travel over it.',
   acp: 'Per-agent ACP (Agent Client Protocol) connection overrides - advanced; usually set via Settings -> Agents, not by hand.',
 };

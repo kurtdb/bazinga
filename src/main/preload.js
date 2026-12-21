@@ -176,6 +176,7 @@ contextBridge.exposeInMainWorld('api', {
     huddleRoleTask: (o) => invoke('workflow:huddleRoleTask', o),
     huddleMergeTask: (o) => invoke('workflow:huddleMergeTask', o),
   },
+  conversation: { list: () => invoke('conversation:list') },
   agent: {
     prepare: (agent, opts) => invoke('agent:prepare', agent, opts),
     printCommand: (cmd, shell) => invoke('agent:printCommand', cmd, shell),
